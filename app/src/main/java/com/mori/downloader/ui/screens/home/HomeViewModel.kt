@@ -66,6 +66,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         .map { it.preferredServer }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "ask")
 
+    val askServerFirst: StateFlow<Boolean> = settingsRepo.settingsFlow
+        .map { it.preferredServer == "ask" }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
@@ -87,6 +91,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(urlInput = "", analyzeError = null, scrapeResult = null) }
     }
 
+    fun setAskServerFirst(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setAskServerFirst(enabled)
+            if (enabled) {
+                _uiState.update { it.copy(activeServerOverride = null) }
+                _toasts.tryEmit("Mode Tanya Server & Situs diaktifkan")
+            } else {
+                val concrete = settingsRepo.currentSettings().lastConcreteServer
+                _toasts.tryEmit("Server langsung aktif (Server $concrete)")
+            }
+        }
+    }
+
     fun openQuickServerSwitcher() {
         _uiState.update { it.copy(showQuickServerSwitcher = true) }
     }
@@ -96,11 +113,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun switchSessionServer(serverId: String) {
+        if (serverId == "ask") {
+            _uiState.update { it.copy(activeServerOverride = null, showQuickServerSwitcher = false) }
+            viewModelScope.launch { settingsRepo.setAskServerFirst(true) }
+            _toasts.tryEmit("Mode diubah ke Tanya Server & Situs")
+            return
+        }
         _uiState.update { it.copy(activeServerOverride = serverId, showQuickServerSwitcher = false) }
+        viewModelScope.launch { settingsRepo.setPreferredServer(serverId) }
         val label = when (serverId) {
             "1" -> "Server 1"
             "2" -> "Server 2"
-            else -> "Server Aixi"
+            "3" -> "Server Aixi"
+            else -> "Server Scrapr"
         }
         _toasts.tryEmit("Server aktif diubah ke $label")
         if (_uiState.value.urlInput.isNotBlank() && _uiState.value.scrapeResult != null) {
@@ -172,14 +197,18 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             val settings = settingsRepo.currentSettings()
             soundHaptic.triggerHaptic(settings.hapticsEnabled)
 
-            val effectiveOverride = serverOverride ?: _uiState.value.activeServerOverride
             val platform = scraperRepo.detectPlatform(normalized)
-            if (effectiveOverride == null && platform != null && platform.supportsServerChoice && settings.preferredServer == "ask") {
+            // Mode Mori: bila "Tanya Server Dulu" aktif & belum ada pilihan eksplisit untuk tautan ini, tanya dulu situs/servernya
+            if (serverOverride == null && settings.preferredServer == "ask" && platform != null && platform.supportsServerChoice) {
                 _uiState.update {
                     it.copy(serverPromptPlatform = platform, pendingUrlForServer = normalized)
                 }
                 return@launch
             }
+
+            val effectiveOverride = serverOverride
+                ?: _uiState.value.activeServerOverride
+                ?: settings.preferredServer.takeIf { it in setOf("1", "2", "3", "4") }
 
             _uiState.update {
                 it.copy(
@@ -216,15 +245,18 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectServerAndAnalyze(serverId: String) {
         val url = _uiState.value.pendingUrlForServer ?: _uiState.value.urlInput
-        _uiState.update {
-            it.copy(
-                activeServerOverride = serverId,
-                serverPromptPlatform = null,
-                pendingUrlForServer = null,
-                urlInput = url,
-            )
+        viewModelScope.launch {
+            val settings = settingsRepo.currentSettings()
+            _uiState.update {
+                it.copy(
+                    activeServerOverride = if (settings.preferredServer == "ask") null else serverId,
+                    serverPromptPlatform = null,
+                    pendingUrlForServer = null,
+                    urlInput = url,
+                )
+            }
+            analyzeCurrentInput(serverOverride = serverId)
         }
-        analyzeCurrentInput(serverOverride = serverId)
     }
 
     fun dismissServerPrompt() {
@@ -244,6 +276,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             title = res.title,
             artist = res.author.ifBlank { res.platform },
             isVideo = isVideo,
+            headers = playable.headers,
             openFullPlayer = true,
         )
     }

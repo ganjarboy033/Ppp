@@ -250,68 +250,224 @@ class SocialVideoScrapers(private val http: HttpClientProvider) {
         )
     }
 
-    // 3. YouTube (Video + Audio + Playlists)
+    // 3. YouTube (Server 1: Piped Multi-Node, Server 2: Invidious Direct — TANPA resolusi palsu)
     suspend fun scrapeYouTube(url: String, serverChoice: String = "1"): ScrapeResult {
-        // Check playlist first
         val listMatch = Regex("""[?&]list=([A-Za-z0-9_-]+)""").find(url)
         if (listMatch != null && !url.contains("watch?v=")) {
             return scrapeYouTubePlaylist(listMatch.groupValues[1], url)
         }
 
         val idMatch = Regex("""(?:youtu\.be/|youtube\.com/(?:watch\?v=|shorts/|embed/|live/))([A-Za-z0-9_-]{11})""").find(url)
-            ?: error("Invalid YouTube link")
+            ?: error("Tautan YouTube tidak valid")
         val ytId = idMatch.groupValues[1]
-        val oembed = runCatching {
-            val raw = http.getString("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$ytId&format=json").body
-            json.parseToJsonElement(raw).jsonObject
-        }.getOrNull()
 
-        val title = oembed?.get("title")?.jsonPrimitive?.contentOrNull ?: "YouTube Video"
-        val author = oembed?.get("author_name")?.jsonPrimitive?.contentOrNull.orEmpty()
-        val thumb = oembed?.get("thumbnail_url")?.jsonPrimitive?.contentOrNull ?: "https://i.ytimg.com/vi/$ytId/hqdefault.jpg"
+        return if (serverChoice == "2") {
+            runCatching { scrapeYouTubeInvidious(ytId, url) }
+                .getOrElse { scrapeYouTubePiped(ytId, url) }
+        } else {
+            runCatching { scrapeYouTubePiped(ytId, url) }
+                .getOrElse { scrapeYouTubeInvidious(ytId, url) }
+        }
+    }
 
-        val options = listOf(
-            MediaOption("yt_1080", "Video 1080p (Full HD)", "1080p", "VIDEO", "youtube_resolve:$ytId|||mp4|||1080", formatHint = "mp4"),
-            MediaOption("yt_720", "Video 720p (HD)", "720p", "VIDEO", "youtube_resolve:$ytId|||mp4|||720", formatHint = "mp4"),
-            MediaOption("yt_480", "Video 480p", "480p", "VIDEO", "youtube_resolve:$ytId|||mp4|||480", formatHint = "mp4"),
-            MediaOption("yt_360", "Video 360p", "360p", "VIDEO", "youtube_resolve:$ytId|||mp4|||360", formatHint = "mp4"),
-            MediaOption("yt_mp3_320", "Audio MP3 (High Quality)", "320kbps", "MP3", "youtube_resolve:$ytId|||mp3|||320", isAudio = true, formatHint = "mp3"),
-            MediaOption("yt_mp3_128", "Audio MP3 (Standard)", "128kbps", "MP3", "youtube_resolve:$ytId|||mp3|||128", isAudio = true, formatHint = "mp3"),
+    private suspend fun scrapeYouTubePiped(ytId: String, sourceUrl: String): ScrapeResult {
+        val nodes = listOf(
+            "https://pipedapi.kavin.rocks",
+            "https://pipedapi.adminforge.de",
+            "https://api.piped.private.coffee",
+            "https://pipedapi.drgns.space",
         )
-        return ScrapeResult(
-            platform = "YouTube",
-            title = title,
-            author = author,
-            thumbnail = thumb,
-            sourceUrl = "https://www.youtube.com/watch?v=$ytId",
-            options = options,
+        var lastErr = "Node Piped tidak merespons"
+        for (node in nodes) {
+            try {
+                val res = http.getString("$node/streams/$ytId", mapOf("Accept" to "application/json"), timeoutSec = 9)
+                if (!res.isSuccessful) {
+                    lastErr = "HTTP ${res.code} dari $node"
+                    continue
+                }
+                val root = json.parseToJsonElement(res.body).jsonObject
+                root["error"]?.jsonPrimitive?.contentOrNull?.let {
+                    lastErr = it
+                    continue
+                }
+                val title = root["title"]?.jsonPrimitive?.contentOrNull ?: "Video YouTube"
+                val author = root["uploader"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val thumb = root["thumbnailUrl"]?.jsonPrimitive?.contentOrNull ?: "https://i.ytimg.com/vi/$ytId/hqdefault.jpg"
+                val options = mutableListOf<MediaOption>()
+
+                root["videoStreams"]?.jsonArray?.forEachIndexed { idx, el ->
+                    val s = el.jsonObject
+                    val videoOnly = s["videoOnly"]?.jsonPrimitive?.contentOrNull == "true"
+                    val streamUrl = s["url"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
+                    if (!videoOnly && streamUrl.startsWith("http")) {
+                        val q = s["quality"]?.jsonPrimitive?.contentOrNull ?: "MP4"
+                        val fmt = s["format"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "mp4"
+                        val size = s["contentLength"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                        options += MediaOption(
+                            id = "yt_piped_v_$idx",
+                            title = "Video $q (Dengan Audio)",
+                            quality = q,
+                            type = "VIDEO",
+                            url = streamUrl,
+                            formatHint = if (fmt.contains("webm")) "webm" else "mp4",
+                            fileSizeHint = size,
+                        )
+                    }
+                }
+
+                root["audioStreams"]?.jsonArray?.forEachIndexed { idx, el ->
+                    val s = el.jsonObject
+                    val streamUrl = s["url"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
+                    if (streamUrl.startsWith("http")) {
+                        val bitrate = s["bitrate"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                        val kbps = bitrate?.let { "${it / 1000}kbps" } ?: "Audio"
+                        val fmt = s["format"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "m4a"
+                        val ext = if (fmt.contains("webm") || fmt.contains("opus")) "webm" else "m4a"
+                        val size = s["contentLength"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                        options += MediaOption(
+                            id = "yt_piped_a_$idx",
+                            title = "Audio Asli ($kbps ${ext.uppercase()})",
+                            quality = kbps,
+                            type = "MP3",
+                            url = streamUrl,
+                            isAudio = true,
+                            formatHint = ext,
+                            fileSizeHint = size,
+                        )
+                    }
+                }
+
+                if (options.isNotEmpty()) {
+                    return ScrapeResult(
+                        platform = "YouTube",
+                        title = title,
+                        author = author,
+                        thumbnail = thumb,
+                        sourceUrl = "https://www.youtube.com/watch?v=$ytId",
+                        options = options.distinctBy { it.url },
+                        serverUsed = "1",
+                        sourceProvider = "Server 1 • Piped",
+                    )
+                }
+            } catch (e: Exception) {
+                lastErr = e.message ?: "Galat node Piped"
+            }
+        }
+        error("Server Piped YouTube gagal: $lastErr")
+    }
+
+    private suspend fun scrapeYouTubeInvidious(ytId: String, sourceUrl: String): ScrapeResult {
+        val instances = listOf(
+            "https://inv.nadeko.net",
+            "https://invidious.nerdvpn.de",
+            "https://yt.chocolatemoo53.com",
+            "https://invidious.tiekoetter.com",
         )
+        var lastErr = "Tidak ada node Invidious yang merespons"
+        for (inst in instances) {
+            try {
+                val res = http.getString(
+                    "$inst/api/v1/videos/${URLEncoder.encode(ytId, "UTF-8")}?hl=id&region=ID",
+                    mapOf("Accept" to "application/json"),
+                    timeoutSec = 9,
+                )
+                if (!res.isSuccessful) {
+                    lastErr = "HTTP ${res.code} dari $inst"
+                    continue
+                }
+                val data = json.parseToJsonElement(res.body).jsonObject
+                data["error"]?.jsonPrimitive?.contentOrNull?.let {
+                    lastErr = it
+                    continue
+                }
+                val title = data["title"]?.jsonPrimitive?.contentOrNull ?: "Video YouTube"
+                val author = data["author"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val thumb = "https://i.ytimg.com/vi/$ytId/hqdefault.jpg"
+                val options = mutableListOf<MediaOption>()
+
+                data["formatStreams"]?.jsonArray?.forEachIndexed { idx, el ->
+                    val st = el.jsonObject
+                    val streamUrl = st["url"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
+                    if (streamUrl.startsWith("http")) {
+                        val qLabel = st["qualityLabel"]?.jsonPrimitive?.contentOrNull ?: st["quality"]?.jsonPrimitive?.contentOrNull ?: "MP4"
+                        val container = st["container"]?.jsonPrimitive?.contentOrNull ?: "mp4"
+                        options += MediaOption("yt_inv_v_$idx", "Video $qLabel (Dengan Audio)", qLabel, "VIDEO", streamUrl, formatHint = container)
+                    }
+                }
+
+                data["adaptiveFormats"]?.jsonArray?.forEachIndexed { idx, el ->
+                    val af = el.jsonObject
+                    val mime = af["type"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
+                    val streamUrl = af["url"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
+                    if (mime.contains("audio/") && streamUrl.startsWith("http")) {
+                        val br = af["bitrate"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val container = af["container"]?.jsonPrimitive?.contentOrNull ?: "m4a"
+                        val kbps = br.toLongOrNull()?.let { "${it / 1000}kbps" } ?: "Audio"
+                        val size = af["clen"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                        options += MediaOption("yt_inv_a_$idx", "Audio Asli ($kbps ${container.uppercase()})", kbps, "MP3", streamUrl, isAudio = true, formatHint = container, fileSizeHint = size)
+                    }
+                }
+
+                if (options.isNotEmpty()) {
+                    return ScrapeResult(
+                        platform = "YouTube",
+                        title = title,
+                        author = author,
+                        thumbnail = thumb,
+                        sourceUrl = "https://www.youtube.com/watch?v=$ytId",
+                        options = options.distinctBy { it.url },
+                        serverUsed = "2",
+                        sourceProvider = "Server 2 • Invidious",
+                    )
+                }
+            } catch (e: Exception) {
+                lastErr = e.message ?: "Galat Invidious"
+            }
+        }
+        error("Server Invidious YouTube gagal: $lastErr")
     }
 
     private suspend fun scrapeYouTubePlaylist(listId: String, sourceUrl: String): ScrapeResult {
-        val html = http.getString("https://www.youtube.com/playlist?list=$listId").body
-        val titleMatch = Regex("""<title>(.*?)</title>""").find(html)?.groupValues?.getOrNull(1)?.replace(" - YouTube", "") ?: "YouTube Playlist"
-        val videoIds = Regex(""""videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""").findAll(html).map { it.groupValues[1] }.distinct().take(35).toList()
-        if (videoIds.isEmpty()) error("No videos found in playlist")
-        val options = videoIds.mapIndexed { idx, vid ->
-            MediaOption(
-                id = "yt_pl_$idx",
-                title = "Track ${idx + 1} ($vid)",
-                quality = "MP3",
-                type = "MP3",
-                url = "youtube_resolve:$vid|||mp3|||128",
-                isAudio = true,
-                formatHint = "mp3",
-            )
+        val pipedNodes = listOf("https://pipedapi.kavin.rocks", "https://pipedapi.adminforge.de")
+        for (node in pipedNodes) {
+            runCatching {
+                val res = http.getString("$node/playlists/$listId", mapOf("Accept" to "application/json"), timeoutSec = 10)
+                if (res.isSuccessful) {
+                    val root = json.parseToJsonElement(res.body).jsonObject
+                    val title = root["name"]?.jsonPrimitive?.contentOrNull ?: "Playlist YouTube"
+                    val thumb = root["thumbnailUrl"]?.jsonPrimitive?.contentOrNull
+                    val related = root["relatedStreams"]?.jsonArray.orEmpty().take(8)
+                    val options = mutableListOf<MediaOption>()
+                    related.forEachIndexed { idx, item ->
+                        val vidPath = item.jsonObject["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val vidTitle = item.jsonObject["title"]?.jsonPrimitive?.contentOrNull ?: "Video ${idx + 1}"
+                        val vidId = Regex("v=([A-Za-z0-9_-]{11})").find(vidPath)?.groupValues?.getOrNull(1)
+                        if (vidId != null) {
+                            runCatching {
+                                val stRes = http.getString("$node/streams/$vidId", mapOf("Accept" to "application/json"), timeoutSec = 7)
+                                val stRoot = json.parseToJsonElement(stRes.body).jsonObject
+                                val bestAudio = stRoot["audioStreams"]?.jsonArray?.firstOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                                if (!bestAudio.isNullOrBlank()) {
+                                    options += MediaOption("yt_pl_a_$idx", vidTitle, "Audio Asli", "MP3", bestAudio, isAudio = true, formatHint = "m4a")
+                                }
+                            }
+                        }
+                    }
+                    if (options.isNotEmpty()) {
+                        return ScrapeResult(
+                            platform = "YouTube",
+                            title = title,
+                            thumbnail = thumb,
+                            sourceUrl = sourceUrl,
+                            options = options,
+                            isPlaylist = true,
+                            sourceProvider = "Server 1 • Piped Playlist",
+                        )
+                    }
+                }
+            }
         }
-        return ScrapeResult(
-            platform = "YouTube",
-            title = titleMatch,
-            thumbnail = "https://i.ytimg.com/vi/${videoIds.first()}/hqdefault.jpg",
-            sourceUrl = sourceUrl,
-            options = options,
-            isPlaylist = true,
-        )
+        error("Tidak ada trek aktif yang dapat diekstrak dari playlist YouTube")
     }
 
     // 4. Twitter / X (FxTwitter + TVD + SaveTWT)

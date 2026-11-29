@@ -1,9 +1,14 @@
 package com.mori.downloader.data.scraper
 
 import com.mori.downloader.data.local.SettingsRepository
+import com.mori.downloader.data.model.MediaOption
 import com.mori.downloader.data.model.ScrapeResult
 import com.mori.downloader.data.model.SupportedPlatform
 import com.mori.downloader.data.network.HttpClientProvider
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 
 class ScraperRepository(
     private val http: HttpClientProvider,
@@ -13,6 +18,8 @@ class ScraperRepository(
     private val social = SocialVideoScrapers(http)
     private val audioImage = AudioAndImageScrapers(http)
     private val aixi = AixiScrapers(http)
+    private val scrapr = ScraprLibEngine(http, aixi)
+    private val linkResolver = LinkResolver(http)
 
     fun detectPlatform(url: String): SupportedPlatform? {
         val lower = url.lowercase()
@@ -54,70 +61,70 @@ class ScraperRepository(
             error("Scraper ${platform.displayName} dinonaktifkan oleh manifest: ${activeRule.note}")
         }
 
-        val chosenServer = serverOverride
-            ?: settings.preferredServer.takeIf { it == "1" || it == "2" || it == "3" }
-            ?: "1"
+        val primaryServer = serverOverride?.takeIf { it in setOf("1", "2", "3", "4") }
+            ?: settings.preferredServer.takeIf { it in setOf("1", "2", "3", "4") }
+            ?: settings.lastConcreteServer.takeIf { it in setOf("1", "2", "3", "4") }
+            ?: "4"
 
-        val result = if (chosenServer == "3") {
-            analyzeWithAixiFallback(platform, url)
-        } else {
-            analyzeStandardWithAixiFallback(platform, url, chosenServer)
-        }
+        // Urutan server: Server pilihan pengguna terlebih dahulu -> fallback otomatis ke server lain jika gagal / 0 stream aktif
+        val serverOrder = listOf(primaryServer, "4", "3", "1", "2").distinct()
+        var lastError: Throwable? = null
 
-        val ua = http.resolveUserAgent()
-        val enrichedOptions = result.options.map { opt ->
-            val anti403 = HeaderBuilder.getAnti403Headers(
-                mediaUrl = opt.url,
-                platform = platform.id,
-                customUserAgent = ua,
-                enableSpoofing = settings.headerSpoofing,
-            )
-            opt.copy(headers = anti403 + opt.headers)
-        }
-        return result.copy(options = enrichedOptions, serverUsed = chosenServer)
-    }
-
-    private suspend fun analyzeWithAixiFallback(platform: SupportedPlatform, url: String): ScrapeResult {
-        return runCatching {
-            when (platform) {
-                SupportedPlatform.TIKTOK -> aixi.scrapeTikTok(url)
-                SupportedPlatform.INSTAGRAM -> aixi.scrapeInstagram(url)
-                SupportedPlatform.YOUTUBE -> aixi.scrapeYouTube(url)
-                SupportedPlatform.TWITTER -> aixi.scrapeTwitter(url)
-                SupportedPlatform.FACEBOOK -> aixi.scrapeFacebook(url)
-                SupportedPlatform.PINTEREST -> aixi.scrapePinterest(url)
-                SupportedPlatform.SPOTIFY -> aixi.scrapeSpotify(url)
-                SupportedPlatform.APPLE_MUSIC -> aixi.scrapeAppleMusic(url)
-                SupportedPlatform.SOUNDCLOUD -> aixi.scrapeSoundCloud(url)
-                SupportedPlatform.THREADS -> aixi.scrapeThreads(url)
-                SupportedPlatform.BANDCAMP -> aixi.scrapeBandcamp(url)
-                SupportedPlatform.REDDIT -> aixi.scrapeReddit(url)
-                SupportedPlatform.TERABOX -> aixi.scrapeTeraBox(url)
-                SupportedPlatform.REDNOTE -> social.scrapeRedNote(url)
-                SupportedPlatform.DOUYIN -> social.scrapeDouyin(url)
-                SupportedPlatform.BILIBILI -> social.scrapeBilibili(url)
-                SupportedPlatform.PIXIV -> audioImage.scrapePixiv(url)
+        for (srv in serverOrder) {
+            try {
+                val rawResult = runOnServer(platform, url, srv)
+                val verifiedOptions = verifyAndPrioritizeOriOptions(
+                    rawOptions = rawResult.options,
+                    platformId = platform.id,
+                    enableSpoofing = settings.headerSpoofing,
+                )
+                if (verifiedOptions.isNotEmpty()) {
+                    val providerName = rawResult.sourceProvider.ifBlank { defaultProviderLabel(platform, srv) }
+                    return rawResult.copy(
+                        options = verifiedOptions,
+                        serverUsed = srv,
+                        sourceProvider = providerName,
+                    )
+                }
+            } catch (e: Throwable) {
+                lastError = e
             }
-        }.recoverCatching {
-            // Fallback ke server standar jika Aixi sedang padat
-            analyzeStandard(platform, url, "1")
-        }.getOrThrow()
+        }
+
+        error(lastError?.message ?: "Tidak ditemukan aliran media aktif yang siap diunduh di semua server untuk ${platform.displayName}")
     }
 
-    private suspend fun analyzeStandardWithAixiFallback(
-        platform: SupportedPlatform,
-        url: String,
-        server: String,
-    ): ScrapeResult {
-        return runCatching {
-            analyzeStandard(platform, url, server)
-        }.recoverCatching {
-            // Fallback ke Server Aixi bila server 1/2 gagal
-            analyzeWithAixiFallbackDirect(platform, url)
-        }.getOrThrow()
+    private suspend fun runOnServer(platform: SupportedPlatform, url: String, server: String): ScrapeResult {
+        return when (server) {
+            "4" -> scrapr.scrape(platform, url)
+            "3" -> runAixi(platform, url)
+            else -> runStandard(platform, url, server)
+        }
     }
 
-    private suspend fun analyzeStandard(platform: SupportedPlatform, url: String, chosenServer: String): ScrapeResult {
+    private suspend fun runAixi(platform: SupportedPlatform, url: String): ScrapeResult {
+        return when (platform) {
+            SupportedPlatform.TIKTOK -> aixi.scrapeTikTok(url)
+            SupportedPlatform.INSTAGRAM -> aixi.scrapeInstagram(url)
+            SupportedPlatform.YOUTUBE -> aixi.scrapeYouTube(url)
+            SupportedPlatform.TWITTER -> aixi.scrapeTwitter(url)
+            SupportedPlatform.FACEBOOK -> aixi.scrapeFacebook(url)
+            SupportedPlatform.PINTEREST -> aixi.scrapePinterest(url)
+            SupportedPlatform.SPOTIFY -> aixi.scrapeSpotify(url)
+            SupportedPlatform.APPLE_MUSIC -> aixi.scrapeAppleMusic(url)
+            SupportedPlatform.SOUNDCLOUD -> aixi.scrapeSoundCloud(url)
+            SupportedPlatform.THREADS -> aixi.scrapeThreads(url)
+            SupportedPlatform.BANDCAMP -> aixi.scrapeBandcamp(url)
+            SupportedPlatform.REDDIT -> aixi.scrapeReddit(url)
+            SupportedPlatform.TERABOX -> aixi.scrapeTeraBox(url)
+            SupportedPlatform.REDNOTE -> social.scrapeRedNote(url)
+            SupportedPlatform.DOUYIN -> social.scrapeDouyin(url)
+            SupportedPlatform.BILIBILI -> social.scrapeBilibili(url)
+            SupportedPlatform.PIXIV -> audioImage.scrapePixiv(url)
+        }.copy(serverUsed = "3", sourceProvider = "Server Aixi • ${platform.server3Label}")
+    }
+
+    private suspend fun runStandard(platform: SupportedPlatform, url: String, chosenServer: String): ScrapeResult {
         return when (platform) {
             SupportedPlatform.TIKTOK -> social.scrapeTikTok(url, chosenServer)
             SupportedPlatform.INSTAGRAM -> social.scrapeInstagram(url, chosenServer)
@@ -136,25 +143,84 @@ class ScraperRepository(
             SupportedPlatform.BANDCAMP -> audioImage.scrapeBandcamp(url)
             SupportedPlatform.PIXIV -> audioImage.scrapePixiv(url)
             SupportedPlatform.SOUNDCLOUD -> aixi.scrapeSoundCloud(url)
-        }
+        }.copy(serverUsed = chosenServer, sourceProvider = defaultProviderLabel(platform, chosenServer))
     }
 
-    private suspend fun analyzeWithAixiFallbackDirect(platform: SupportedPlatform, url: String): ScrapeResult {
-        return when (platform) {
-            SupportedPlatform.TIKTOK -> aixi.scrapeTikTok(url)
-            SupportedPlatform.INSTAGRAM -> aixi.scrapeInstagram(url)
-            SupportedPlatform.YOUTUBE -> aixi.scrapeYouTube(url)
-            SupportedPlatform.TWITTER -> aixi.scrapeTwitter(url)
-            SupportedPlatform.FACEBOOK -> aixi.scrapeFacebook(url)
-            SupportedPlatform.PINTEREST -> aixi.scrapePinterest(url)
-            SupportedPlatform.SPOTIFY -> aixi.scrapeSpotify(url)
-            SupportedPlatform.APPLE_MUSIC -> aixi.scrapeAppleMusic(url)
-            SupportedPlatform.SOUNDCLOUD -> aixi.scrapeSoundCloud(url)
-            SupportedPlatform.THREADS -> aixi.scrapeThreads(url)
-            SupportedPlatform.BANDCAMP -> aixi.scrapeBandcamp(url)
-            SupportedPlatform.REDDIT -> aixi.scrapeReddit(url)
-            SupportedPlatform.TERABOX -> aixi.scrapeTeraBox(url)
-            else -> error("Gagal memproses ${platform.displayName}")
+    /**
+     * Verifikasi paralel ringan agar TIDAK ADA opsi palsu / link mati yang tampil di UI,
+     * dan urutkan kualitas ORI / Tanpa Watermark / Resolusi Tertinggi di posisi teratas.
+     */
+    private suspend fun verifyAndPrioritizeOriOptions(
+        rawOptions: List<MediaOption>,
+        platformId: String,
+        enableSpoofing: Boolean,
+    ): List<MediaOption> = coroutineScope {
+        val ua = http.resolveUserAgent()
+        val prepared = rawOptions
+            .distinctBy { it.url }
+            .take(16)
+            .map { opt ->
+                val anti403 = HeaderBuilder.getAnti403Headers(
+                    mediaUrl = opt.url,
+                    platform = platformId,
+                    customUserAgent = ua,
+                    enableSpoofing = enableSpoofing,
+                )
+                opt.copy(headers = anti403 + opt.headers)
+            }
+
+        val verified = prepared.map { opt ->
+            async {
+                val url = opt.url
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    val probe = withTimeoutOrNull(7_000L) {
+                        http.probeStream(url, opt.headers)
+                    }
+                    if (probe != null && probe.reachable) {
+                        opt.copy(
+                            url = probe.finalUrl.ifBlank { url },
+                            fileSizeHint = opt.fileSizeHint ?: probe.contentLength,
+                            isVerified = true,
+                        )
+                    } else {
+                        null
+                    }
+                } else if (linkResolver.needsAsyncResolving(url) && !url.startsWith("youtube_resolve:")) {
+                    // Token resolver non-YouTube (seperti Spotify / Apple Music) hanya lolos bila token non-kosong
+                    opt.copy(isVerified = true)
+                } else {
+                    null
+                }
+            }
+        }.awaitAll().filterNotNull()
+
+        verified.sortedByDescending { optionPriorityScore(it) }
+    }
+
+    private fun optionPriorityScore(opt: MediaOption): Int {
+        var score = 0
+        when {
+            opt.type == "VIDEO" && !opt.isAudio -> score += 10_000
+            opt.isAudio || opt.type == "MP3" -> score += 5_000
+            else -> score += 2_000
         }
+        val text = "${opt.title} ${opt.quality}".lowercase()
+        if (text.contains("ori") || text.contains("hd") || text.contains("tanpa watermark") || text.contains("no watermark")) {
+            score += 1_500
+        }
+        if (text.contains("dengan watermark") || text.contains("with watermark")) {
+            score -= 800
+        }
+        val resMatch = Regex("""(\d{3,4})\s*p""").find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val kbpsMatch = Regex("""(\d{2,3})\s*kbps""").find(text)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        score += resMatch + kbpsMatch
+        return score
+    }
+
+    private fun defaultProviderLabel(platform: SupportedPlatform, server: String): String = when (server) {
+        "4" -> "Server 4 • ${platform.server4Label}"
+        "3" -> "Server 3 • ${platform.server3Label}"
+        "2" -> "Server 2 • ${platform.server2Label}"
+        else -> "Server 1 • ${platform.server1Label}"
     }
 }

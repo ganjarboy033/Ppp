@@ -17,16 +17,22 @@ import com.mori.downloader.data.model.CornerPreset
 import com.mori.downloader.data.model.GlassPreset
 import com.mori.downloader.data.model.LiveBgShape
 import com.mori.downloader.data.model.LockTypePreset
+import com.mori.downloader.data.model.PendingServerUpdate
+import com.mori.downloader.data.model.ScraperServerSource
 import com.mori.downloader.data.model.SoundPackPreset
 import com.mori.downloader.data.model.TextSizePreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import java.security.MessageDigest
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "mori_settings")
 
 class SettingsRepository(private val context: Context) {
+
+    @Volatile
+    private var cachedSettings: AppSettings? = null
 
     private object Keys {
         val DARK_MODE = booleanPreferencesKey("mori_dark_mode")
@@ -55,6 +61,7 @@ class SettingsRepository(private val context: Context) {
         val BATCH_PHOTO_MODE = stringPreferencesKey("mori_batch_photo_mode")
         val BATCH_FORMAT = stringPreferencesKey("mori_batch_format")
         val PREFERRED_SERVER = stringPreferencesKey("mori_prefer_server")
+        val LAST_CONCRETE_SERVER = stringPreferencesKey("alisa_last_concrete_server")
         val AUTO_FOLDER_PER_PLATFORM = booleanPreferencesKey("mori_auto_folder")
         val LOCK_TYPE = stringPreferencesKey("mori_lock_type")
         val PRIVACY_LOCK_ENABLED = booleanPreferencesKey("mori_privacy_lock")
@@ -92,88 +99,123 @@ class SettingsRepository(private val context: Context) {
         val ACTIVE_SKIN_JSON = stringPreferencesKey("alisa_active_skin_json")
         val SKIN_REPO_URL = stringPreferencesKey("alisa_skin_repo_url")
         val DYNAMIC_ISLAND_OVERLAY = booleanPreferencesKey("alisa_island_overlay")
+
+        // 3-Server Scraper Updater Persistence
         val SCRAPER_MANIFEST_VERSION = stringPreferencesKey("alisa_scraper_version")
         val SCRAPER_MANIFEST_URL = stringPreferencesKey("alisa_scraper_url")
         val SCRAPER_MANIFEST_JSON = stringPreferencesKey("alisa_scraper_json")
+        val SCRAPER_MANIFEST_SIG = stringPreferencesKey("alisa_scraper_sig")
+        val SCRAPER_MANIFEST_DISMISSED = stringPreferencesKey("alisa_scraper_dismissed")
+        val AIXI_REPO_URL = stringPreferencesKey("alisa_aixi_repo_url")
+        val AIXI_VERSION = stringPreferencesKey("alisa_aixi_version")
+        val AIXI_SIG = stringPreferencesKey("alisa_aixi_sig")
+        val AIXI_DISMISSED = stringPreferencesKey("alisa_aixi_dismissed")
+        val SCRAPR_REPO_URL = stringPreferencesKey("alisa_scrapr_repo_url")
+        val SCRAPR_VERSION = stringPreferencesKey("alisa_scrapr_version")
+        val SCRAPR_SIG = stringPreferencesKey("alisa_scrapr_sig")
+        val SCRAPR_DISMISSED = stringPreferencesKey("alisa_scrapr_dismissed")
+        val SCRAPR_MODULES_JSON = stringPreferencesKey("alisa_scrapr_modules_json")
         val LAST_SCRAPER_CHECK = longPreferencesKey("alisa_scraper_last_check")
     }
 
-    val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
-        AppSettings(
-            darkMode = prefs[Keys.DARK_MODE] ?: false,
-            liveBgEnabled = prefs[Keys.LIVE_BG_ENABLED] ?: true,
-            liveBgShape = LiveBgShape.entries.find { it.id == prefs[Keys.LIVE_BG_SHAPE] } ?: LiveBgShape.STARS,
-            liveBgBrightness = prefs[Keys.LIVE_BG_BRIGHTNESS] ?: 1.0f,
-            liveBgSpeed = prefs[Keys.LIVE_BG_SPEED] ?: 1.0f,
-            appFont = AppFontPreset.entries.find { it.id == prefs[Keys.APP_FONT] } ?: AppFontPreset.DISPLAY,
-            textSize = TextSizePreset.entries.find { it.id == prefs[Keys.TEXT_SIZE] } ?: TextSizePreset.MEDIUM,
-            cornerStyle = CornerPreset.entries.find { it.id == prefs[Keys.CORNER_STYLE] } ?: CornerPreset.MODERN,
-            glassmorphism = GlassPreset.entries.find { it.id == prefs[Keys.GLASSMORPHISM] } ?: GlassPreset.SUBTLE,
-            animSpeed = AnimSpeedPreset.entries.find { it.id == prefs[Keys.ANIM_SPEED] } ?: AnimSpeedPreset.NORMAL,
-            compactMode = prefs[Keys.COMPACT_MODE] ?: false,
-            showGalleryTab = prefs[Keys.SHOW_GALLERY_TAB] ?: true,
-            showToolsTab = prefs[Keys.SHOW_TOOLS_TAB] ?: true,
-            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
-            soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
-            soundPack = SoundPackPreset.entries.find { it.id == prefs[Keys.SOUND_PACK] } ?: SoundPackPreset.CHIME,
-            downloadSubfolder = prefs[Keys.DOWNLOAD_SUBFOLDER] ?: "Download/Alisa",
-            musicSubfolder = prefs[Keys.MUSIC_SUBFOLDER] ?: "Music/Alisa",
-            customTreeUri = prefs[Keys.CUSTOM_TREE_URI] ?: "",
-            filenameTemplate = prefs[Keys.FILENAME_TEMPLATE] ?: "title",
-            customFilenamePattern = prefs[Keys.CUSTOM_FILENAME_PATTERN] ?: "{platform}_{date}_{num}",
-            overwriteMode = prefs[Keys.OVERWRITE_MODE] ?: "rename",
-            concurrentLimit = prefs[Keys.CONCURRENT_LIMIT] ?: 2,
-            batchPhotoMode = prefs[Keys.BATCH_PHOTO_MODE] ?: "all",
-            batchFormat = prefs[Keys.BATCH_FORMAT] ?: "video",
-            preferredServer = prefs[Keys.PREFERRED_SERVER] ?: "ask",
-            autoFolderPerPlatform = prefs[Keys.AUTO_FOLDER_PER_PLATFORM] ?: true,
-            lockType = LockTypePreset.entries.find { it.id == prefs[Keys.LOCK_TYPE] } ?: LockTypePreset.NONE,
-            privacyLockEnabled = prefs[Keys.PRIVACY_LOCK_ENABLED] ?: false,
-            pinHash = prefs[Keys.PIN_HASH] ?: "",
-            autoPaste = prefs[Keys.AUTO_PASTE] ?: true,
-            autoAnalyze = prefs[Keys.AUTO_ANALYZE] ?: false,
-            autoDownload = prefs[Keys.AUTO_DOWNLOAD] ?: false,
-            autoClearInput = prefs[Keys.AUTO_CLEAR_INPUT] ?: false,
-            incognitoMode = prefs[Keys.INCOGNITO_MODE] ?: false,
-            keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
-            autoRetry = prefs[Keys.AUTO_RETRY] ?: true,
-            maxRetries = prefs[Keys.MAX_RETRIES] ?: 3,
-            requestTimeoutSec = prefs[Keys.REQUEST_TIMEOUT_SEC] ?: 30,
-            userAgentPreset = prefs[Keys.USER_AGENT_PRESET] ?: "default",
-            headerSpoofing = prefs[Keys.HEADER_SPOOFING] ?: true,
-            forceIpv4 = prefs[Keys.FORCE_IPV4] ?: false,
-            wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
-            cellularWarning = prefs[Keys.CELLULAR_WARNING] ?: false,
-            hideProgress = prefs[Keys.HIDE_PROGRESS] ?: false,
-            dataSaver = prefs[Keys.DATA_SAVER] ?: false,
-            autoPlay = prefs[Keys.AUTO_PLAY] ?: true,
-            autoLoop = prefs[Keys.AUTO_LOOP] ?: true,
-            historyLimit = prefs[Keys.HISTORY_LIMIT] ?: -1,
-            autoClearHistoryDays = prefs[Keys.AUTO_CLEAR_HISTORY_DAYS] ?: 0,
-            autoUpdateCheck = prefs[Keys.AUTO_UPDATE_CHECK] ?: true,
-            language = prefs[Keys.LANGUAGE] ?: "id",
-            hasSeenGuide = prefs[Keys.HAS_SEEN_GUIDE] ?: false,
-            totalDownloadsCount = prefs[Keys.TOTAL_DOWNLOADS_COUNT] ?: 0L,
-            splashScreenEnabled = prefs[Keys.SPLASH_SCREEN_ENABLED] ?: true,
-            livePreviewEnabled = prefs[Keys.LIVE_PREVIEW_ENABLED] ?: true,
-            autoDownloadSkinEnabled = prefs[Keys.AUTO_DOWNLOAD_SKIN] ?: false,
-            activeSkinId = prefs[Keys.ACTIVE_SKIN_ID] ?: "default",
-            activeSkinJson = prefs[Keys.ACTIVE_SKIN_JSON] ?: "",
-            skinRepoUrl = prefs[Keys.SKIN_REPO_URL]
-                ?: "https://raw.githubusercontent.com/kruzenlab/alisa-skins/main/skins-index.json",
-            dynamicIslandOverlayEnabled = prefs[Keys.DYNAMIC_ISLAND_OVERLAY] ?: false,
-            scraperManifestVersion = prefs[Keys.SCRAPER_MANIFEST_VERSION] ?: "5.0.0",
-            scraperManifestUrl = prefs[Keys.SCRAPER_MANIFEST_URL]
-                ?: "https://raw.githubusercontent.com/kruzenlab/alisa-scrapers/main/manifest.json",
-            scraperManifestJson = prefs[Keys.SCRAPER_MANIFEST_JSON] ?: "",
-            lastScraperUpdateCheck = prefs[Keys.LAST_SCRAPER_CHECK] ?: 0L,
-        )
+    private fun mapPrefs(prefs: Preferences): AppSettings = AppSettings(
+        darkMode = prefs[Keys.DARK_MODE] ?: false,
+        liveBgEnabled = prefs[Keys.LIVE_BG_ENABLED] ?: true,
+        liveBgShape = LiveBgShape.entries.find { it.id == prefs[Keys.LIVE_BG_SHAPE] } ?: LiveBgShape.STARS,
+        liveBgBrightness = prefs[Keys.LIVE_BG_BRIGHTNESS] ?: 1.0f,
+        liveBgSpeed = prefs[Keys.LIVE_BG_SPEED] ?: 1.0f,
+        appFont = AppFontPreset.entries.find { it.id == prefs[Keys.APP_FONT] } ?: AppFontPreset.DISPLAY,
+        textSize = TextSizePreset.entries.find { it.id == prefs[Keys.TEXT_SIZE] } ?: TextSizePreset.MEDIUM,
+        cornerStyle = CornerPreset.entries.find { it.id == prefs[Keys.CORNER_STYLE] } ?: CornerPreset.MODERN,
+        glassmorphism = GlassPreset.entries.find { it.id == prefs[Keys.GLASSMORPHISM] } ?: GlassPreset.SUBTLE,
+        animSpeed = AnimSpeedPreset.entries.find { it.id == prefs[Keys.ANIM_SPEED] } ?: AnimSpeedPreset.NORMAL,
+        compactMode = prefs[Keys.COMPACT_MODE] ?: false,
+        showGalleryTab = prefs[Keys.SHOW_GALLERY_TAB] ?: true,
+        showToolsTab = prefs[Keys.SHOW_TOOLS_TAB] ?: true,
+        hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
+        soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
+        soundPack = SoundPackPreset.entries.find { it.id == prefs[Keys.SOUND_PACK] } ?: SoundPackPreset.CHIME,
+        downloadSubfolder = prefs[Keys.DOWNLOAD_SUBFOLDER] ?: "Download/Alisa",
+        musicSubfolder = prefs[Keys.MUSIC_SUBFOLDER] ?: "Music/Alisa",
+        customTreeUri = prefs[Keys.CUSTOM_TREE_URI] ?: "",
+        filenameTemplate = prefs[Keys.FILENAME_TEMPLATE] ?: "title",
+        customFilenamePattern = prefs[Keys.CUSTOM_FILENAME_PATTERN] ?: "{platform}_{date}_{num}",
+        overwriteMode = prefs[Keys.OVERWRITE_MODE] ?: "rename",
+        concurrentLimit = prefs[Keys.CONCURRENT_LIMIT] ?: 2,
+        batchPhotoMode = prefs[Keys.BATCH_PHOTO_MODE] ?: "all",
+        batchFormat = prefs[Keys.BATCH_FORMAT] ?: "video",
+        preferredServer = prefs[Keys.PREFERRED_SERVER] ?: "ask",
+        lastConcreteServer = prefs[Keys.LAST_CONCRETE_SERVER] ?: "4",
+        autoFolderPerPlatform = prefs[Keys.AUTO_FOLDER_PER_PLATFORM] ?: true,
+        lockType = LockTypePreset.entries.find { it.id == prefs[Keys.LOCK_TYPE] } ?: LockTypePreset.NONE,
+        privacyLockEnabled = prefs[Keys.PRIVACY_LOCK_ENABLED] ?: false,
+        pinHash = prefs[Keys.PIN_HASH] ?: "",
+        autoPaste = prefs[Keys.AUTO_PASTE] ?: true,
+        autoAnalyze = prefs[Keys.AUTO_ANALYZE] ?: false,
+        autoDownload = prefs[Keys.AUTO_DOWNLOAD] ?: false,
+        autoClearInput = prefs[Keys.AUTO_CLEAR_INPUT] ?: false,
+        incognitoMode = prefs[Keys.INCOGNITO_MODE] ?: false,
+        keepScreenAwake = prefs[Keys.KEEP_SCREEN_AWAKE] ?: false,
+        autoRetry = prefs[Keys.AUTO_RETRY] ?: true,
+        maxRetries = prefs[Keys.MAX_RETRIES] ?: 3,
+        requestTimeoutSec = prefs[Keys.REQUEST_TIMEOUT_SEC] ?: 20,
+        userAgentPreset = prefs[Keys.USER_AGENT_PRESET] ?: "default",
+        headerSpoofing = prefs[Keys.HEADER_SPOOFING] ?: true,
+        forceIpv4 = prefs[Keys.FORCE_IPV4] ?: false,
+        wifiOnly = prefs[Keys.WIFI_ONLY] ?: false,
+        cellularWarning = prefs[Keys.CELLULAR_WARNING] ?: false,
+        hideProgress = prefs[Keys.HIDE_PROGRESS] ?: false,
+        dataSaver = prefs[Keys.DATA_SAVER] ?: false,
+        autoPlay = prefs[Keys.AUTO_PLAY] ?: true,
+        autoLoop = prefs[Keys.AUTO_LOOP] ?: true,
+        historyLimit = prefs[Keys.HISTORY_LIMIT] ?: -1,
+        autoClearHistoryDays = prefs[Keys.AUTO_CLEAR_HISTORY_DAYS] ?: 0,
+        autoUpdateCheck = prefs[Keys.AUTO_UPDATE_CHECK] ?: true,
+        language = prefs[Keys.LANGUAGE] ?: "id",
+        hasSeenGuide = prefs[Keys.HAS_SEEN_GUIDE] ?: false,
+        totalDownloadsCount = prefs[Keys.TOTAL_DOWNLOADS_COUNT] ?: 0L,
+        splashScreenEnabled = prefs[Keys.SPLASH_SCREEN_ENABLED] ?: true,
+        livePreviewEnabled = prefs[Keys.LIVE_PREVIEW_ENABLED] ?: true,
+        autoDownloadSkinEnabled = prefs[Keys.AUTO_DOWNLOAD_SKIN] ?: false,
+        activeSkinId = prefs[Keys.ACTIVE_SKIN_ID] ?: "default",
+        activeSkinJson = prefs[Keys.ACTIVE_SKIN_JSON] ?: "",
+        skinRepoUrl = prefs[Keys.SKIN_REPO_URL]
+            ?: "https://raw.githubusercontent.com/kruzenlab/alisa-skins/main/skins-index.json",
+        dynamicIslandOverlayEnabled = prefs[Keys.DYNAMIC_ISLAND_OVERLAY] ?: false,
+        scraperManifestVersion = prefs[Keys.SCRAPER_MANIFEST_VERSION] ?: "5.0.0",
+        scraperManifestUrl = prefs[Keys.SCRAPER_MANIFEST_URL]
+            ?: "https://raw.githubusercontent.com/kruzenlab/alisa-scrapers/main/manifest.json",
+        scraperManifestJson = prefs[Keys.SCRAPER_MANIFEST_JSON] ?: "",
+        scraperManifestSignature = prefs[Keys.SCRAPER_MANIFEST_SIG] ?: "",
+        scraperManifestDismissedSig = prefs[Keys.SCRAPER_MANIFEST_DISMISSED] ?: "",
+        aixiRepoUrl = prefs[Keys.AIXI_REPO_URL]
+            ?: "https://api.github.com/repos/AiraeXiyu/AIXI-DOWNLOADER/commits/main",
+        aixiInstalledVersion = prefs[Keys.AIXI_VERSION] ?: "3.0.0",
+        aixiInstalledSignature = prefs[Keys.AIXI_SIG] ?: "",
+        aixiDismissedSignature = prefs[Keys.AIXI_DISMISSED] ?: "",
+        scraprRepoUrl = prefs[Keys.SCRAPR_REPO_URL]
+            ?: "https://raw.githubusercontent.com/coflyn/scrapr/main/package.json",
+        scraprInstalledVersion = prefs[Keys.SCRAPR_VERSION] ?: "0.0.0",
+        scraprInstalledSignature = prefs[Keys.SCRAPR_SIG] ?: "",
+        scraprDismissedSignature = prefs[Keys.SCRAPR_DISMISSED] ?: "",
+        scraprModulesJson = prefs[Keys.SCRAPR_MODULES_JSON] ?: "",
+        lastScraperUpdateCheck = prefs[Keys.LAST_SCRAPER_CHECK] ?: 0L,
+    )
+
+    val settingsFlow: Flow<AppSettings> = context.dataStore.data
+        .map { prefs -> mapPrefs(prefs) }
+        .onEach { cachedSettings = it }
+
+    suspend fun currentSettings(): AppSettings {
+        cachedSettings?.let { return it }
+        return settingsFlow.first().also { cachedSettings = it }
     }
 
-    suspend fun currentSettings(): AppSettings = settingsFlow.first()
+    suspend fun awaitInitializedSettings(): AppSettings = settingsFlow.first().also { cachedSettings = it }
 
     suspend fun update(transform: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
-        context.dataStore.edit(transform)
+        val updatedPrefs = context.dataStore.edit(transform)
+        cachedSettings = mapPrefs(updatedPrefs)
     }
 
     suspend fun setDarkMode(enabled: Boolean) = update { it[Keys.DARK_MODE] = enabled }
@@ -201,7 +243,22 @@ class SettingsRepository(private val context: Context) {
     suspend fun setConcurrentLimit(limit: Int) = update { it[Keys.CONCURRENT_LIMIT] = limit.coerceIn(1, 5) }
     suspend fun setBatchPhotoMode(mode: String) = update { it[Keys.BATCH_PHOTO_MODE] = mode }
     suspend fun setBatchFormat(format: String) = update { it[Keys.BATCH_FORMAT] = format }
-    suspend fun setPreferredServer(server: String) = update { it[Keys.PREFERRED_SERVER] = server }
+    suspend fun setPreferredServer(server: String) = update {
+        it[Keys.PREFERRED_SERVER] = server
+        if (server in setOf("1", "2", "3", "4")) {
+            it[Keys.LAST_CONCRETE_SERVER] = server
+        }
+    }
+
+    suspend fun setAskServerFirst(enabled: Boolean) = update { prefs ->
+        if (enabled) {
+            prefs[Keys.PREFERRED_SERVER] = "ask"
+        } else {
+            val fallback = prefs[Keys.LAST_CONCRETE_SERVER]?.takeIf { it in setOf("1", "2", "3", "4") } ?: "4"
+            prefs[Keys.PREFERRED_SERVER] = fallback
+        }
+    }
+
     suspend fun setAutoFolderPerPlatform(enabled: Boolean) = update { it[Keys.AUTO_FOLDER_PER_PLATFORM] = enabled }
     suspend fun setAutoPaste(enabled: Boolean) = update { it[Keys.AUTO_PASTE] = enabled }
     suspend fun setAutoAnalyze(enabled: Boolean) = update { it[Keys.AUTO_ANALYZE] = enabled }
@@ -238,11 +295,46 @@ class SettingsRepository(private val context: Context) {
     suspend fun setSkinRepoUrl(url: String) = update { it[Keys.SKIN_REPO_URL] = url.trim() }
     suspend fun setDynamicIslandOverlayEnabled(enabled: Boolean) = update { it[Keys.DYNAMIC_ISLAND_OVERLAY] = enabled }
     suspend fun setScraperManifestUrl(url: String) = update { it[Keys.SCRAPER_MANIFEST_URL] = url.trim() }
-    suspend fun applyScraperManifest(version: String, manifestJson: String) = update {
-        it[Keys.SCRAPER_MANIFEST_VERSION] = version
-        it[Keys.SCRAPER_MANIFEST_JSON] = manifestJson
-        it[Keys.LAST_SCRAPER_CHECK] = System.currentTimeMillis()
+    suspend fun setAixiRepoUrl(url: String) = update { it[Keys.AIXI_REPO_URL] = url.trim() }
+    suspend fun setScraprRepoUrl(url: String) = update { it[Keys.SCRAPR_REPO_URL] = url.trim() }
+
+    suspend fun applyMultiServerUpdates(updates: List<PendingServerUpdate>) = update { prefs ->
+        updates.forEach { upd ->
+            when (upd.source) {
+                ScraperServerSource.DEFAULT -> {
+                    prefs[Keys.SCRAPER_MANIFEST_VERSION] = upd.remoteVersion
+                    prefs[Keys.SCRAPER_MANIFEST_JSON] = upd.rawPayload
+                    prefs[Keys.SCRAPER_MANIFEST_SIG] = upd.remoteSignature
+                    prefs[Keys.SCRAPER_MANIFEST_DISMISSED] = ""
+                }
+                ScraperServerSource.AIXI -> {
+                    prefs[Keys.AIXI_VERSION] = upd.remoteVersion
+                    prefs[Keys.AIXI_SIG] = upd.remoteSignature
+                    prefs[Keys.AIXI_DISMISSED] = ""
+                }
+                ScraperServerSource.SCRAPR -> {
+                    prefs[Keys.SCRAPR_VERSION] = upd.remoteVersion
+                    prefs[Keys.SCRAPR_SIG] = upd.remoteSignature
+                    prefs[Keys.SCRAPR_DISMISSED] = ""
+                    if (upd.detectedModules.isNotEmpty()) {
+                        prefs[Keys.SCRAPR_MODULES_JSON] = upd.detectedModules.joinToString(",")
+                    }
+                }
+            }
+        }
+        prefs[Keys.LAST_SCRAPER_CHECK] = System.currentTimeMillis()
     }
+
+    suspend fun dismissMultiServerUpdates(updates: List<PendingServerUpdate>) = update { prefs ->
+        updates.forEach { upd ->
+            when (upd.source) {
+                ScraperServerSource.DEFAULT -> prefs[Keys.SCRAPER_MANIFEST_DISMISSED] = upd.remoteSignature
+                ScraperServerSource.AIXI -> prefs[Keys.AIXI_DISMISSED] = upd.remoteSignature
+                ScraperServerSource.SCRAPR -> prefs[Keys.SCRAPR_DISMISSED] = upd.remoteSignature
+            }
+        }
+    }
+
     suspend fun markScraperCheckTimestamp() = update { it[Keys.LAST_SCRAPER_CHECK] = System.currentTimeMillis() }
 
     suspend fun setLockConfig(lockType: LockTypePreset, enabled: Boolean, rawPin: String? = null) {
@@ -272,14 +364,14 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun incrementTotalDownloads() {
-        context.dataStore.edit { prefs ->
+        update { prefs ->
             prefs[Keys.TOTAL_DOWNLOADS_COUNT] = (prefs[Keys.TOTAL_DOWNLOADS_COUNT] ?: 0L) + 1L
         }
     }
 
     suspend fun resetSettingsPreservingStatsAndHistory() {
         val snap = currentSettings()
-        context.dataStore.edit { prefs ->
+        update { prefs ->
             prefs.clear()
             prefs[Keys.TOTAL_DOWNLOADS_COUNT] = snap.totalDownloadsCount
             prefs[Keys.INCOGNITO_MODE] = snap.incognitoMode

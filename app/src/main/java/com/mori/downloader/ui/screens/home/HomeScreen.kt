@@ -1,6 +1,7 @@
 package com.mori.downloader.ui.screens.home
 
 import android.net.Uri
+import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +29,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Clear
@@ -52,13 +56,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,14 +81,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.mori.downloader.R
 import com.mori.downloader.data.model.SupportedPlatform
+import com.mori.downloader.data.network.HttpClientProvider
 import com.mori.downloader.ui.components.MoriCard
+import com.mori.downloader.ui.components.formatBytes
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -95,22 +113,23 @@ fun HomeScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val livePreviewEnabled by viewModel.livePreviewEnabled.collectAsStateWithLifecycle()
     val preferredServerSetting by viewModel.preferredServerSetting.collectAsStateWithLifecycle()
+    val askServerFirst by viewModel.askServerFirst.collectAsStateWithLifecycle()
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
     val loaderPhrases = remember {
         listOf(
             "Menganalisis tautan…",
-            "Mengambil data media…",
-            "Mengekstrak aliran video & audio…",
-            "Menghubungi Server Aixi / Mirror…",
+            "Menghubungi server pilihan…",
+            "Memeriksa aliran asli yang tersedia…",
+            "Memverifikasi tautan unduhan aktif…",
             "Hampir selesai…",
         )
     }
     var phraseIdx by remember { mutableIntStateOf(0) }
     LaunchedEffect(uiState.isAnalyzing) {
         while (uiState.isAnalyzing) {
-            delay(1400)
+            delay(1300)
             phraseIdx = (phraseIdx + 1) % loaderPhrases.size
         }
     }
@@ -119,7 +138,8 @@ fun HomeScreen(
         "1" -> "Server 1"
         "2" -> "Server 2"
         "3" -> "Server Aixi"
-        else -> "Tanya Otomatis"
+        "4" -> "Server Scrapr"
+        else -> "Tanya Dulu"
     }
 
     Box(
@@ -154,7 +174,7 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                     Text(
-                        text = "Unduh media & audio 8D tanpa batas.",
+                        text = "Unduh media Ori & audio 8D dengan cepat.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -171,7 +191,7 @@ fun HomeScreen(
                 }
             }
 
-            // Kartu Input & Ganti Server
+            // Kartu Input, Switch Tanya Server Dulu & Ganti Server
             MoriCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -184,7 +204,7 @@ fun HomeScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
-                            selected = uiState.activeServerOverride != null,
+                            selected = uiState.activeServerOverride != null || !askServerFirst,
                             onClick = { viewModel.openQuickServerSwitcher() },
                             label = { Text(activeServerLabel, style = MaterialTheme.typography.labelSmall) },
                             leadingIcon = {
@@ -208,6 +228,41 @@ fun HomeScreen(
                                 )
                             },
                             modifier = Modifier.testTag("batch_mode_chip"),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+
+                // Switch Mori: Tanya Server & Situs Dulu sebelum mengekstrak
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Tanya Server & Situs Dulu",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = if (askServerFirst) "Selalu pilih situs server saat analisis" else "Langsung ekstrak via $activeServerLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = askServerFirst,
+                            onCheckedChange = { viewModel.setAskServerFirst(it) },
+                            modifier = Modifier.testTag("ask_server_first_switch"),
                         )
                     }
                 }
@@ -305,15 +360,18 @@ fun HomeScreen(
                 }
             }
 
-            // Kartu Hasil Analisis + Mode Pratinjau Media Langsung
+            // Kartu Hasil Analisis + Pratinjau Video Autoplay Bersuara & Sesuai Rasio Asli
             uiState.scrapeResult?.let { res ->
                 MoriCard(modifier = Modifier.fillMaxWidth().testTag("analysis_result_card")) {
-                    val primaryStream = res.options.firstOrNull { it.type == "VIDEO" || it.isAudio || it.type == "MP3" }
+                    val primaryStream = res.options.firstOrNull {
+                        it.url.startsWith("http") && (it.type == "VIDEO" || it.isAudio || it.type == "MP3")
+                    }
                     val isStreamPreview = livePreviewEnabled && primaryStream != null && res.carouselImages.isEmpty()
 
                     if (isStreamPreview && primaryStream != null) {
                         InlineLiveStreamPreview(
                             streamUrl = primaryStream.url,
+                            streamHeaders = primaryStream.headers,
                             isAudio = primaryStream.isAudio || primaryStream.type == "MP3",
                             title = res.title,
                             onOpenFullPlayer = { viewModel.playLiveResultInFullPlayer(res) },
@@ -366,7 +424,11 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -384,14 +446,18 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.primaryContainer,
                             ) {
                                 val srvName = when (res.serverUsed) {
+                                    "4" -> "Server Scrapr"
                                     "3" -> "Server Aixi"
                                     "2" -> "Server 2"
                                     else -> "Server 1"
                                 }
+                                val providerShort = res.sourceProvider.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
                                 Text(
-                                    text = "$srvName • Ganti",
+                                    text = "$srvName$providerShort • Ganti",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 )
                             }
@@ -435,7 +501,7 @@ fun HomeScreen(
                         ) {
                             Icon(Icons.Default.OpenInFull, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Buka di Pemutar Penuh (Latar Belakang + 8D/FX)")
+                            Text("Buka di Pemutar Penuh (Notifikasi Musik + 8D/FX)")
                         }
                     }
 
@@ -468,9 +534,10 @@ fun HomeScreen(
                         Spacer(Modifier.height(10.dp))
                     }
 
-                    // Pilihan Kualitas Unduhan
+                    // Pilihan Kualitas Unduhan Terverifikasi (Hanya aliran nyata yang tersedia!)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         res.options.forEachIndexed { idx, opt ->
+                            val sizeLabel = opt.fileSizeHint?.takeIf { it > 0 }?.let { " • ${formatBytes(it)}" }.orEmpty()
                             Surface(
                                 onClick = { viewModel.downloadOption(opt) },
                                 shape = MaterialTheme.shapes.small,
@@ -502,7 +569,7 @@ fun HomeScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = "${opt.type} • ${opt.quality}",
+                                            text = "${opt.type} • ${opt.quality}$sizeLabel",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -548,18 +615,30 @@ fun HomeScreen(
         }
     }
 
-    // Dialog Pilih Server (Saat Menganalisis)
+    // Dialog Mori: Pilih Server & Situs Spesifik Platform
     uiState.serverPromptPlatform?.let { plat ->
         AlertDialog(
             onDismissRequest = { viewModel.dismissServerPrompt() },
-            title = { Text("Pilih Server ${plat.displayName}") },
+            title = { Text("Pilih Server & Situs ${plat.displayName}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Pilih server ekstraksi untuk ${plat.displayName}:",
+                        "Setiap server memakai situs ekstraktor berbeda. Pilih situs untuk menganalisis tautan ${plat.displayName} ini:",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Button(
+                        onClick = { viewModel.selectServerAndAnalyze("4") },
+                        modifier = Modifier.fillMaxWidth().testTag("server_choice_4"),
+                    ) {
+                        Text("Server 4 — ${plat.server4Label}")
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.selectServerAndAnalyze("3") },
+                        modifier = Modifier.fillMaxWidth().testTag("server_choice_3"),
+                    ) {
+                        Text("Server 3 — ${plat.server3Label}")
+                    }
+                    OutlinedButton(
                         onClick = { viewModel.selectServerAndAnalyze("1") },
                         modifier = Modifier.fillMaxWidth().testTag("server_choice_1"),
                     ) {
@@ -570,12 +649,6 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxWidth().testTag("server_choice_2"),
                     ) {
                         Text("Server 2 — ${plat.server2Label}")
-                    }
-                    OutlinedButton(
-                        onClick = { viewModel.selectServerAndAnalyze("3") },
-                        modifier = Modifier.fillMaxWidth().testTag("server_choice_3"),
-                    ) {
-                        Text("Server 3 — ${plat.server3Label}")
                     }
                 }
             },
@@ -594,13 +667,15 @@ fun HomeScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Pilih server yang ingin digunakan pada sesi ini (termasuk Server Aixi):",
+                        "Pilih mode tanya otomatis atau kunci ke salah satu server:",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     listOf(
-                        "1" to "Server 1 (Utama)",
-                        "2" to "Server 2 (Cadangan)",
-                        "3" to "Server 3 (Server Aixi)",
+                        "ask" to "Tanya Setiap Kali (Mode Mori)",
+                        "4" to "Server 4 (Scrapr — coflyn/scrapr)",
+                        "3" to "Server 3 (Aixi — AIXI-DOWNLOADER)",
+                        "1" to "Server 1 (Utama / Ori)",
+                        "2" to "Server 2 (Cadangan / Mirror)",
                     ).forEach { (id, title) ->
                         OutlinedButton(
                             onClick = { viewModel.switchSessionServer(id) },
@@ -688,23 +763,62 @@ fun HomeScreen(
     }
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 private fun InlineLiveStreamPreview(
     streamUrl: String,
+    streamHeaders: Map<String, String>,
     isAudio: Boolean,
     title: String,
     onOpenFullPlayer: () -> Unit,
 ) {
     val context = LocalContext.current
-    val player = remember(streamUrl) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.parse(streamUrl)))
-            playWhenReady = false
-            prepare()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var videoAspectRatio by remember(streamUrl) { mutableFloatStateOf(if (isAudio) 16f / 5f else 16f / 9f) }
+    var isMuted by remember(streamUrl) { mutableStateOf(false) }
+
+    val player = remember(streamUrl, streamHeaders) {
+        val mergedHeaders = buildMap {
+            put("User-Agent", HttpClientProvider.DEFAULT_USER_AGENT)
+            putAll(streamHeaders)
         }
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(mergedHeaders["User-Agent"] ?: HttpClientProvider.DEFAULT_USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(mergedHeaders)
+
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .build()
+            .apply {
+                setMediaItem(MediaItem.fromUri(Uri.parse(streamUrl)))
+                volume = 1f
+                playWhenReady = true // Autoplay langsung bersuara!
+                prepare()
+            }
     }
+
     DisposableEffect(player) {
-        onDispose { player.release() }
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (!isAudio && videoSize.width > 0 && videoSize.height > 0) {
+                    val ratio = (videoSize.width.toFloat() / videoSize.height.toFloat()).coerceIn(0.45f, 2.25f)
+                    videoAspectRatio = ratio
+                }
+            }
+        }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                player.pause()
+            }
+        }
+        player.addListener(listener)
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            player.removeListener(listener)
+            player.release()
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -714,18 +828,36 @@ private fun InlineLiveStreamPreview(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Pratinjau Media Langsung",
+                text = if (isAudio) "Pratinjau Audio Langsung" else "Pratinjau Video Langsung",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+            IconButton(
+                onClick = {
+                    val nextMuted = !isMuted
+                    isMuted = nextMuted
+                    player.volume = if (nextMuted) 0f else 1f
+                },
+                modifier = Modifier.size(36.dp).testTag("preview_mute_btn"),
+            ) {
+                Icon(
+                    imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = if (isMuted) "Bunyikan pratinjau" else "Bisukan pratinjau",
+                    tint = if (isMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
             TextButton(onClick = {
                 player.pause()
                 onOpenFullPlayer()
             }) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Putar di Latar Belakang")
+                Text("Putar Latar Belakang")
             }
         }
         Surface(
@@ -733,14 +865,26 @@ private fun InlineLiveStreamPreview(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (isAudio) Modifier.height(104.dp) else Modifier.aspectRatio(16f / 9f)),
+                .then(
+                    if (isAudio) {
+                        Modifier.height(104.dp)
+                    } else {
+                        Modifier
+                            .aspectRatio(videoAspectRatio)
+                            .heightIn(max = 460.dp)
+                    }
+                ),
         ) {
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         useController = true
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                         this.player = player
                     }
+                },
+                update = { view ->
+                    if (view.player !== player) view.player = player
                 },
                 modifier = Modifier.fillMaxSize(),
             )

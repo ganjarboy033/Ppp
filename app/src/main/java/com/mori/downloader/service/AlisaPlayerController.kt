@@ -14,6 +14,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.mori.downloader.data.audio.MixerRepository
 import com.mori.downloader.data.model.GalleryMediaItem
@@ -42,6 +43,7 @@ data class QueueEntry(
 data class PlaybackUiState(
     val hasMedia: Boolean = false,
     val isPlaying: Boolean = false,
+    val isMuted: Boolean = false,
     val isVideo: Boolean = false,
     val currentTitle: String = "",
     val currentArtist: String = "",
@@ -75,6 +77,11 @@ class AlisaPlayerController(private val context: Context) {
     init {
         MixerRepository.init(appContext)
         connectController()
+        scope.launch {
+            PlaybackService.isMutedState.collect { muted ->
+                _uiState.update { it.copy(isMuted = muted) }
+            }
+        }
     }
 
     private fun ensureServiceAndController(onReady: ((Player) -> Unit)? = null) {
@@ -122,6 +129,11 @@ class AlisaPlayerController(private val context: Context) {
             override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) = syncState(player)
             override fun onRepeatModeChanged(repeatMode: Int) = syncState(player)
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = syncState(player)
+            override fun onVolumeChanged(volume: Float) {
+                val muted = volume <= 0.01f
+                PlaybackService.isMutedState.value = muted
+                _uiState.update { it.copy(isMuted = muted) }
+            }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
                     _uiState.update { it.copy(videoWidth = videoSize.width, videoHeight = videoSize.height) }
@@ -142,6 +154,7 @@ class AlisaPlayerController(private val context: Context) {
                         _uiState.update {
                             it.copy(
                                 isPlaying = p.isPlaying,
+                                isMuted = p.volume <= 0.01f,
                                 positionMs = p.currentPosition.coerceAtLeast(0L),
                                 durationMs = p.duration.coerceAtLeast(0L),
                             )
@@ -172,10 +185,13 @@ class AlisaPlayerController(private val context: Context) {
                 sizeBytes = ex?.getLong(EXTRA_SIZE, 0L) ?: 0L,
             )
         }
+        val muted = player.volume <= 0.01f
+        PlaybackService.isMutedState.value = muted
         _uiState.update {
             it.copy(
                 hasMedia = count > 0,
                 isPlaying = player.isPlaying,
+                isMuted = muted,
                 isVideo = isVid,
                 currentTitle = curItem?.mediaMetadata?.title?.toString().orEmpty(),
                 currentArtist = curItem?.mediaMetadata?.artist?.toString().orEmpty(),
@@ -226,6 +242,7 @@ class AlisaPlayerController(private val context: Context) {
         title: String,
         artist: String = "",
         isVideo: Boolean,
+        headers: Map<String, String> = emptyMap(),
         openFullPlayer: Boolean = true,
     ) {
         val entry = GalleryMediaItem(
@@ -239,7 +256,51 @@ class AlisaPlayerController(private val context: Context) {
             artist = artist,
             mimeType = if (isVideo) "video/mp4" else "audio/mpeg",
         )
-        playMediaItem(entry, openFullPlayer = openFullPlayer, initialTab = 0)
+        val mediaItem = entry.toMedia3Item(headers)
+
+        _uiState.update {
+            it.copy(
+                showFullPlayer = openFullPlayer,
+                playerTabIndex = 0,
+                hasMedia = true,
+                isVideo = isVideo,
+                currentTitle = title,
+                currentArtist = artist,
+                currentUri = url,
+            )
+        }
+
+        ensureServiceAndController { player ->
+            player.repeatMode = _uiState.value.repeatMode
+            player.setMediaItems(listOf(mediaItem), 0, 0L)
+            player.prepare()
+            player.play()
+            syncState(player)
+        }
+    }
+
+    fun toggleMute() {
+        val mc = controller
+        if (mc != null) {
+            mc.sendCustomCommand(SessionCommand(PlaybackService.ACTION_TOGGLE_MUTE, Bundle.EMPTY), Bundle.EMPTY)
+        }
+        val p = PlaybackService.activePlayer.value ?: mc ?: return
+        val nextMuted = p.volume > 0.01f
+        p.volume = if (nextMuted) 0f else 1f
+        PlaybackService.isMutedState.value = nextMuted
+        _uiState.update { it.copy(isMuted = nextMuted) }
+    }
+
+    fun openPlayerFromNotification() {
+        ensureServiceAndController { player ->
+            syncState(player)
+            if (player.mediaItemCount > 0 || _uiState.value.hasMedia) {
+                _uiState.update { it.copy(showFullPlayer = true) }
+            }
+        }
+        if (_uiState.value.hasMedia) {
+            _uiState.update { it.copy(showFullPlayer = true) }
+        }
     }
 
     fun playNext(item: GalleryMediaItem) {
@@ -348,7 +409,7 @@ class AlisaPlayerController(private val context: Context) {
     }
 
     fun closeFullPlayer() {
-        // Note: keeps playing in background!
+        // Tetap berjalan di latar belakang + notifikasi musik
         _uiState.update { it.copy(showFullPlayer = false) }
     }
 
@@ -376,12 +437,16 @@ class AlisaPlayerController(private val context: Context) {
         )
     }
 
-    private fun GalleryMediaItem.toMedia3Item(): MediaItem {
+    private fun GalleryMediaItem.toMedia3Item(headers: Map<String, String> = emptyMap()): MediaItem {
+        val headersBundle = Bundle().apply {
+            headers.forEach { (k, v) -> putString(k, v) }
+        }
         val extras = Bundle().apply {
             putBoolean(EXTRA_IS_VIDEO, category == MediaCategory.VIDEO)
             putString(EXTRA_URI_STRING, uriString)
             putString(EXTRA_MIME, mimeType)
             putLong(EXTRA_SIZE, sizeBytes)
+            putBundle(PlaybackService.EXTRA_HEADERS_BUNDLE, headersBundle)
         }
         val meta = MediaMetadata.Builder()
             .setTitle(name)

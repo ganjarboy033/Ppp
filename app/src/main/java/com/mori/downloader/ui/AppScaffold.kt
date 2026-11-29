@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.GraphicEq
@@ -136,6 +138,7 @@ fun MoriAppRoot(
     activity: AppCompatActivity,
     incomingSharedUrl: String? = null,
     onConsumeSharedUrl: () -> Unit = {},
+    openPlayerSignal: Int = 0,
     onEnterPip: () -> Unit = {},
 ) {
     val app = activity.application as MoriApplication
@@ -145,7 +148,7 @@ fun MoriAppRoot(
     )
     val downloadTasks by container.downloadManager.tasks.collectAsStateWithLifecycle()
     val playbackState by container.playerController.uiState.collectAsStateWithLifecycle()
-    val pendingScraperUpdate by container.scraperManifestUpdater.pendingUpdate.collectAsStateWithLifecycle()
+    val pendingScraperUpdates by container.scraperManifestUpdater.pendingUpdates.collectAsStateWithLifecycle()
 
     val homeVm: HomeViewModel = viewModel()
     val galleryVm: GalleryViewModel = viewModel()
@@ -206,9 +209,16 @@ fun MoriAppRoot(
             val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
             if (!granted) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        container.historyRepository.autoClearOldHistory(settings.autoClearHistoryDays)
-        if (settings.autoUpdateCheck) {
-            container.scraperManifestUpdater.checkForUpdates()
+        val loaded = container.settingsRepository.awaitInitializedSettings()
+        container.historyRepository.autoClearOldHistory(loaded.autoClearHistoryDays)
+        if (loaded.autoUpdateCheck) {
+            container.scraperManifestUpdater.checkAllServers(isStartupAutoCheck = true)
+        }
+    }
+
+    LaunchedEffect(openPlayerSignal) {
+        if (openPlayerSignal > 0) {
+            container.playerController.openPlayerFromNotification()
         }
     }
 
@@ -379,6 +389,16 @@ fun MoriAppRoot(
                                             text = if (playbackState.isVideo) "Video (Klik untuk buka)" else "Audio Latar Belakang",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { container.playerController.toggleMute() },
+                                        modifier = Modifier.testTag("mini_player_mute_btn"),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (playbackState.isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                                            contentDescription = if (playbackState.isMuted) "Bunyikan" else "Bisukan",
+                                            tint = if (playbackState.isMuted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                                         )
                                     }
                                     IconButton(onClick = { container.playerController.togglePlayPause() }) {
@@ -554,24 +574,42 @@ fun MoriAppRoot(
                 )
             }
 
-            // Scraper Update Confirmation Dialog (asks user before updating!)
-            pendingScraperUpdate?.let { proposal ->
+            // Scraper Update Confirmation Dialog (3 server, tersimpan permanen agar tidak muncul berulang)
+            if (pendingScraperUpdates.isNotEmpty()) {
                 AlertDialog(
-                    onDismissRequest = { container.scraperManifestUpdater.dismissPendingUpdate() },
-                    title = { Text("Pembaruan Scraper Tersedia") },
+                    onDismissRequest = {
+                        scope.launch { container.scraperManifestUpdater.dismissAllPending() }
+                    },
+                    title = { Text("Pembaruan Server Scraper (${pendingScraperUpdates.size})") },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "Versi baru v${proposal.manifest.version} tersedia (saat ini v${settings.scraperManifestVersion}). Apakah Anda ingin mengunduh dan menerapkan pembaruan scraper sekarang?",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "Tersedia pembaruan pada server scraper berikut. Setelah diperbarui atau ditunda, dialog tidak akan muncul ulang untuk versi yang sama.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            if (proposal.manifest.changelog.isNotBlank()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = "Catatan Perubahan:\n${proposal.manifest.changelog}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                            pendingScraperUpdates.forEach { upd ->
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        Text(
+                                            text = "${upd.source.label} • ${upd.remoteVersion}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        if (upd.changelog.isNotBlank()) {
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                text = upd.changelog,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     },
@@ -579,19 +617,23 @@ fun MoriAppRoot(
                         Button(
                             onClick = {
                                 scope.launch {
-                                    val applied = container.scraperManifestUpdater.confirmAndApplyPendingUpdate()
-                                    if (applied != null) {
-                                        snackbarHostState.showSnackbar("Scraper berhasil diperbarui ke v${applied.version}")
+                                    val applied = container.scraperManifestUpdater.confirmAndApplyAllPending()
+                                    if (applied.isNotEmpty()) {
+                                        snackbarHostState.showSnackbar("${applied.size} server scraper berhasil diperbarui & disimpan")
                                     }
                                 }
                             },
                             modifier = Modifier.testTag("confirm_scraper_update_btn"),
                         ) {
-                            Text("Ya, Perbarui Sekarang")
+                            Text("Perbarui & Simpan")
                         }
                     },
                     dismissButton = {
-                        TextButton(onClick = { container.scraperManifestUpdater.dismissPendingUpdate() }) {
+                        TextButton(
+                            onClick = {
+                                scope.launch { container.scraperManifestUpdater.dismissAllPending() }
+                            },
+                        ) {
                             Text("Nanti Saja")
                         }
                     },

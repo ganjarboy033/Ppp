@@ -3,23 +3,36 @@ package com.mori.downloader.service
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.mori.downloader.MainActivity
+import com.mori.downloader.R
 import com.mori.downloader.data.audio.MixerProcessor
 import com.mori.downloader.data.audio.MixerRepository
 import com.mori.downloader.data.audio.PathLib
+import com.mori.downloader.data.network.HttpClientProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,6 +57,21 @@ class PlaybackService : MediaSessionService() {
         MixerRepository.init(this)
         mixer = MixerProcessor(applicationContext)
 
+        setMediaNotificationProvider(
+            DefaultMediaNotificationProvider.Builder(this)
+                .setChannelId(CHANNEL_ID)
+                .setChannelName(R.string.notif_channel_playback)
+                .build()
+        )
+
+        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(HttpClientProvider.DEFAULT_USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+
+        val dataSourceFactory = DefaultDataSource.Factory(this, httpDataSourceFactory)
+
         val renderers = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -66,6 +94,7 @@ class PlaybackService : MediaSessionService() {
         }
 
         val player = ExoPlayer.Builder(this, renderers)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -78,9 +107,11 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         activePlayer.value = player
+        isMutedState.value = player.volume <= 0.01f
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_PLAYER, true)
         }
         val sessionActivity = PendingIntent.getActivity(
             this,
@@ -89,16 +120,70 @@ class PlaybackService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
+        val callback = object : MediaSession.Callback {
+            override fun onConnect(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+            ): MediaSession.ConnectionResult {
+                val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
+                    .buildUpon()
+                    .add(SessionCommand(ACTION_TOGGLE_MUTE, Bundle.EMPTY))
+                    .build()
+                return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    .setAvailableSessionCommands(commands)
+                    .build()
+            }
+
+            override fun onCustomCommand(
+                session: MediaSession,
+                controller: MediaSession.ControllerInfo,
+                customCommand: SessionCommand,
+                args: Bundle,
+            ): ListenableFuture<SessionResult> {
+                if (customCommand.customAction == ACTION_TOGGLE_MUTE) {
+                    val muted = player.volume > 0.01f
+                    player.volume = if (muted) 0f else 1f
+                    isMutedState.value = muted
+                    session.setCustomLayout(listOf(buildMuteButton(muted)))
+                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                return super.onCustomCommand(session, controller, customCommand, args)
+            }
+        }
+
         session = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
+            .setCallback(callback)
+            .setCustomLayout(listOf(buildMuteButton(isMutedState.value)))
             .build()
 
+        fun applyItemHttpHeaders(item: MediaItem?) {
+            val headerBundle = item?.mediaMetadata?.extras?.getBundle(EXTRA_HEADERS_BUNDLE)
+            val map = mutableMapOf<String, String>("User-Agent" to HttpClientProvider.DEFAULT_USER_AGENT)
+            if (headerBundle != null) {
+                for (key in headerBundle.keySet()) {
+                    val v = headerBundle.getString(key)
+                    if (!v.isNullOrBlank()) map[key] = v
+                }
+            }
+            httpDataSourceFactory.setDefaultRequestProperties(map)
+        }
+
         player.addListener(object : Player.Listener {
-            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                applyItemHttpHeaders(mediaItem)
                 val fx = MixerRepository.mixToolsFx.value
                 if (fx.sleepEndOfTrack && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
                     player.pause()
                     MixerRepository.mixToolsFx.value = fx.copy(sleepEndOfTrack = false, sleepTimerMinutes = 0, sleepRemainingSec = 0)
+                }
+            }
+
+            override fun onVolumeChanged(volume: Float) {
+                val muted = volume <= 0.01f
+                if (isMutedState.value != muted) {
+                    isMutedState.value = muted
+                    session?.setCustomLayout(listOf(buildMuteButton(muted)))
                 }
             }
         })
@@ -177,10 +262,22 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun buildMuteButton(isMuted: Boolean): CommandButton {
+        val iconRes = if (isMuted) R.drawable.ic_volume_off else R.drawable.ic_volume_up
+        val label = if (isMuted) "Bunyikan" else "Bisukan"
+        return CommandButton.Builder()
+            .setSessionCommand(SessionCommand(ACTION_TOGGLE_MUTE, Bundle.EMPTY))
+            .setIconResId(iconRes)
+            .setDisplayName(label)
+            .setEnabled(true)
+            .build()
+    }
+
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     /**
-     * Penting: Saat aplikasi Alisa ditutup/geser dari Recent Apps, musik & video tetap diputar
+     * Saat aplikasi Alisa ditutup/geser dari Recent Apps, musik & video tetap diputar
      * selama masih aktif (playWhenReady == true & ada media di antrean).
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -203,6 +300,12 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        const val CHANNEL_ID = "alisa_playback_channel"
+        const val ACTION_TOGGLE_MUTE = "com.kruzenlab.alisa.ACTION_TOGGLE_MUTE"
+        const val EXTRA_OPEN_PLAYER = "com.kruzenlab.alisa.EXTRA_OPEN_PLAYER"
+        const val EXTRA_HEADERS_BUNDLE = "alisa_headers_bundle"
+
         val activePlayer = MutableStateFlow<ExoPlayer?>(null)
+        val isMutedState = MutableStateFlow(false)
     }
 }

@@ -76,7 +76,7 @@ fun FloatingQuickSaveWindow(
 
     var inputUrl by remember { mutableStateOf("") }
     var selectedServer by remember(initialServer) {
-        mutableStateOf(if (initialServer == "ask") "3" else initialServer)
+        mutableStateOf(if (initialServer == "ask") "4" else initialServer)
     }
     var isLoading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -179,11 +179,11 @@ fun FloatingQuickSaveWindow(
 
                 // Ganti Server chips
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(16.dp))
-                    listOf("1" to "S1", "2" to "S2", "3" to "Server Aixi").forEach { (id, label) ->
+                    Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(15.dp))
+                    listOf("4" to "Scrapr", "3" to "Aixi", "1" to "S1", "2" to "S2").forEach { (id, label) ->
                         FilterChip(
                             selected = selectedServer == id,
                             onClick = { selectedServer = id },

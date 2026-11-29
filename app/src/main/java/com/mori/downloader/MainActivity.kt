@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,6 +46,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.ui.PlayerView
 import com.mori.downloader.data.model.AppSettings
 import com.mori.downloader.data.scraper.ShareTextParser
+import com.mori.downloader.service.PlaybackService
 import com.mori.downloader.service.PlaybackUiState
 import com.mori.downloader.ui.MoriAppRoot
 import com.mori.downloader.ui.theme.AlisaTheme
@@ -52,6 +54,7 @@ import com.mori.downloader.ui.theme.AlisaTheme
 class MainActivity : AppCompatActivity() {
 
     private var sharedUrlState by mutableStateOf<String?>(null)
+    private var openPlayerSignal by mutableIntStateOf(0)
     private var inPipModeState by mutableStateOf(false)
 
     private val pipReceiver = object : BroadcastReceiver() {
@@ -68,6 +71,9 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         extractSharedUrl(intent)?.let { sharedUrlState = it }
+        if (intent?.getBooleanExtra(PlaybackService.EXTRA_OPEN_PLAYER, false) == true) {
+            openPlayerSignal++
+        }
 
         addOnPictureInPictureModeChangedListener(Consumer { info ->
             inPipModeState = info.isInPictureInPictureMode
@@ -104,6 +110,7 @@ class MainActivity : AppCompatActivity() {
                     activity = this,
                     incomingSharedUrl = sharedUrlState,
                     onConsumeSharedUrl = { sharedUrlState = null },
+                    openPlayerSignal = openPlayerSignal,
                     onEnterPip = { enterPipIfPossible(playbackState) },
                 )
             }
@@ -119,6 +126,9 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         extractSharedUrl(intent)?.let { sharedUrlState = it }
+        if (intent.getBooleanExtra(PlaybackService.EXTRA_OPEN_PLAYER, false)) {
+            openPlayerSignal++
+        }
     }
 
     override fun onUserLeaveHint() {

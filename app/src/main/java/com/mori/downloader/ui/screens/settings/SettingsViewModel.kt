@@ -278,20 +278,22 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setHideProgress(v: Boolean) = viewModelScope.launch { settingsRepo.setHideProgress(v) }
     fun setAutoUpdateCheck(v: Boolean) = viewModelScope.launch { settingsRepo.setAutoUpdateCheck(v) }
     fun setScraperManifestUrl(url: String) = viewModelScope.launch { settingsRepo.setScraperManifestUrl(url) }
+    fun setAixiRepoUrl(url: String) = viewModelScope.launch { settingsRepo.setAixiRepoUrl(url) }
+    fun setScraprRepoUrl(url: String) = viewModelScope.launch { settingsRepo.setScraprRepoUrl(url) }
 
     fun checkScraperUpdates() {
         viewModelScope.launch {
             _isCheckingScraper.value = true
-            when (val res = scraperUpdater.checkForUpdates()) {
+            when (val res = scraperUpdater.checkAllServers(isStartupAutoCheck = false)) {
                 is ScraperUpdateCheckResult.UpToDate -> {
-                    _toasts.tryEmit("Aturan scraper sudah terbaru (v${res.currentVersion})")
+                    _toasts.tryEmit(res.summary)
                 }
                 is ScraperUpdateCheckResult.Failed -> {
                     _toasts.tryEmit(res.reason)
                 }
-                is ScraperUpdateCheckResult.UpdateAvailable -> {
-                    // Dialog konfirmasi otomatis muncul melalui AppScaffold (pendingUpdate)
-                    _toasts.tryEmit("Pembaruan scraper v${res.manifest.version} ditemukan — silakan konfirmasi")
+                is ScraperUpdateCheckResult.UpdatesAvailable -> {
+                    // Dialog konfirmasi otomatis muncul melalui AppScaffold (pendingUpdates)
+                    _toasts.tryEmit("${res.updates.size} pembaruan server scraper ditemukan — silakan konfirmasi")
                 }
             }
             _isCheckingScraper.value = false

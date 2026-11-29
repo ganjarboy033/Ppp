@@ -651,6 +651,8 @@ fun NetworkSubPage(
     vm: SettingsViewModel,
 ) {
     var manifestUrlDraft by remember(settings.scraperManifestUrl) { mutableStateOf(settings.scraperManifestUrl) }
+    var aixiUrlDraft by remember(settings.aixiRepoUrl) { mutableStateOf(settings.aixiRepoUrl) }
+    var scraprUrlDraft by remember(settings.scraprRepoUrl) { mutableStateOf(settings.scraprRepoUrl) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         AlisaCard(modifier = Modifier.fillMaxWidth()) {
@@ -659,9 +661,10 @@ fun NetworkSubPage(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(
                     "ask" to "Tanya Setiap Kali",
+                    "4" to "Server 4 (Scrapr)",
+                    "3" to "Server 3 (Aixi)",
                     "1" to "Server 1",
                     "2" to "Server 2",
-                    "3" to "Server Aixi",
                 ).forEach { (id, label) ->
                     FilterChip(selected = settings.preferredServer == id, onClick = { vm.setPreferredServer(id) }, label = { Text(label) })
                 }
@@ -675,19 +678,26 @@ fun NetworkSubPage(
             }
         }
 
-        // Pembaruan Scraper Otomatis + Konfirmasi Pertanyaan
+        // Pembaruan 3 Server Scraper (Manifest Bawaan + Aixi GitHub + Scrapr coflyn/scrapr)
         AlisaCard(modifier = Modifier.fillMaxWidth()) {
-            Text("Pembaruan Scraper Otomatis", style = MaterialTheme.typography.titleMedium)
+            Text("Pembaruan 3 Server Scraper", style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Versi manifest terpasang: v${settings.scraperManifestVersion}. Jika ada pembaruan baru, Alisa akan bertanya sebelum menerapkannya.",
+                text = buildString {
+                    append("• Bawaan: v${settings.scraperManifestVersion}")
+                    if (settings.scraperManifestSignature.isNotBlank()) append(" (${settings.scraperManifestSignature.take(14)})")
+                    append("\n• Aixi: ${settings.aixiInstalledVersion}")
+                    if (settings.aixiInstalledSignature.isNotBlank()) append(" (${settings.aixiInstalledSignature})")
+                    append("\n• Scrapr: ${settings.scraprInstalledVersion}")
+                    if (settings.scraprInstalledSignature.isNotBlank()) append(" (${settings.scraprInstalledSignature})")
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(6.dp))
             SettingSwitchRow(
                 "Cek Pembaruan Scraper saat Mulai",
-                "Periksa manifest jarak jauh saat Alisa dibuka (tetap konfirmasi pengguna)",
+                "Periksa Manifest, Aixi & Scrapr saat Alisa dibuka (tersimpan permanen jika sudah diperbarui/ditunda)",
                 settings.autoUpdateCheck,
                 "set_auto_scraper_check",
             ) { vm.setAutoUpdateCheck(it) }
@@ -698,14 +708,38 @@ fun NetworkSubPage(
                     manifestUrlDraft = it
                     vm.setScraperManifestUrl(it)
                 },
-                label = { Text("URL Manifest Scraper (JSON)") },
+                label = { Text("Server 1/2: URL Manifest (JSON)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("scraper_manifest_url_input"),
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = aixiUrlDraft,
+                onValueChange = {
+                    aixiUrlDraft = it
+                    vm.setAixiRepoUrl(it)
+                },
+                label = { Text("Server 3 (Aixi): URL GitHub API / JSON") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("aixi_repo_url_input"),
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = scraprUrlDraft,
+                onValueChange = {
+                    scraprUrlDraft = it
+                    vm.setScraprRepoUrl(it)
+                },
+                label = { Text("Server 4 (Scrapr): URL package.json coflyn/scrapr") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("scrapr_repo_url_input"),
             )
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = {
                     vm.setScraperManifestUrl(manifestUrlDraft)
+                    vm.setAixiRepoUrl(aixiUrlDraft)
+                    vm.setScraprRepoUrl(scraprUrlDraft)
                     vm.checkScraperUpdates()
                 },
                 enabled = !isCheckingScraper,
@@ -717,7 +751,7 @@ fun NetworkSubPage(
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
                 Spacer(Modifier.width(8.dp))
-                Text(if (isCheckingScraper) "Memeriksa Manifest Scraper…" else "Periksa Pembaruan Scraper Sekarang")
+                Text(if (isCheckingScraper) "Memeriksa 3 Server Scraper…" else "Periksa Semua Server Scraper Sekarang")
             }
         }
 

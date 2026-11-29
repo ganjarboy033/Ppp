@@ -5,28 +5,29 @@ import kotlinx.serialization.Serializable
 enum class SupportedPlatform(
     val id: String,
     val displayName: String,
-    val supportsServerChoice: Boolean = false,
+    val supportsServerChoice: Boolean = true,
     val server1Label: String = "Server 1",
     val server2Label: String = "Server 2",
-    val server3Label: String = "Server Aixi",
+    val server3Label: String = "Aixi",
+    val server4Label: String = "Scrapr",
 ) {
-    TIKTOK("tiktok", "TikTok", true, "TikTokIO", "TikDownloader", "Aixi (SnapTik / SSSTik)"),
-    INSTAGRAM("instagram", "Instagram", true, "InDown", "FastDL", "Aixi (DownReels / Embed)"),
-    YOUTUBE("youtube", "YouTube", true, "YTMP3.gg", "YTMP3.mobi", "Aixi (Invidious Multi-Node)"),
-    TWITTER("twitter", "X / Twitter", true, "FxTwitter / TVD", "SaveTWT", "Aixi (Tweeload)"),
-    FACEBOOK("facebook", "Facebook", true, "SnapSave", "Mirror", "Aixi (SnapSave Decode)"),
-    PINTEREST("pinterest", "Pinterest", true, "Direct HTML", "PinImg", "Aixi (PinDown Crypto)"),
-    SPOTIFY("spotify", "Spotify", true, "SpotiDown", "SoundLoaders", "Aixi (Spotmate)"),
-    APPLE_MUSIC("applemusic", "Apple Music", true, "AplMate", "Direct", "Aixi (AplMate Token)"),
-    SOUNDCLOUD("soundcloud", "SoundCloud", true, "Klickaud", "Mirror", "Aixi (Klickaud Direct)"),
-    REDNOTE("rednote", "RedNote", false, "Direct", "Mirror", "Aixi"),
-    DOUYIN("douyin", "Douyin", false, "IESDouyin", "Mirror", "Aixi"),
-    BILIBILI("bilibili", "Bilibili", false, "BiliAPI", "Mirror", "Aixi"),
-    THREADS("threads", "Threads", true, "Threadster", "Mirror", "Aixi (Threadster Token)"),
-    BANDCAMP("bandcamp", "Bandcamp", true, "Direct Stream", "BandcampDL", "Aixi (BandcampDL)"),
-    PIXIV("pixiv", "Pixiv", false, "Pixiv Ajax", "Mirror", "Aixi"),
-    REDDIT("reddit", "Reddit", true, "RapidSave", "Mirror", "Aixi (RapidSave Info)"),
-    TERABOX("terabox", "TeraBox", true, "Sechno API", "Mirror", "Aixi (Sechno Stream)"),
+    TIKTOK("tiktok", "TikTok", true, "TikTokIO", "TikDownloader", "Aixi (SnapTik / SSSTik)", "Scrapr (TikWM / MusicalDown)"),
+    INSTAGRAM("instagram", "Instagram", true, "InDown", "FastDL / Embed", "Aixi (DownReels)", "Scrapr (Cobalt / SnapInsta)"),
+    YOUTUBE("youtube", "YouTube", true, "Piped Multi-Node", "Invidious Direct", "Aixi (Invidious Multi-Node)", "Scrapr (Cobalt / YT Direct)"),
+    TWITTER("twitter", "X / Twitter", true, "FxTwitter / TVD", "SaveTWT", "Aixi (Tweeload)", "Scrapr (VXTwitter / Direct)"),
+    FACEBOOK("facebook", "Facebook", true, "SnapSave", "FDown Mirror", "Aixi (SnapSave Decode)", "Scrapr (FB Direct)"),
+    PINTEREST("pinterest", "Pinterest", true, "Direct HTML", "PinImg Ori", "Aixi (PinDown Crypto)", "Scrapr (Pin Resolver)"),
+    SPOTIFY("spotify", "Spotify", true, "SpotiDown", "SoundLoaders", "Aixi (Spotmate)", "Scrapr (SpotMate Mirror)"),
+    APPLE_MUSIC("applemusic", "Apple Music", true, "AplMate", "Direct Mirror", "Aixi (AplMate Token)", "Scrapr (AplMate Resolver)"),
+    SOUNDCLOUD("soundcloud", "SoundCloud", true, "Klickaud", "SC Direct", "Aixi (Klickaud SSE)", "Scrapr (Cobalt / SC Stream)"),
+    REDNOTE("rednote", "RedNote", true, "XHS HTML", "CDN Direct", "Aixi (XHS Mirror)", "Scrapr (XHS Unshorten)"),
+    DOUYIN("douyin", "Douyin", true, "IESDouyin", "Aweme Play", "Aixi (Douyin Mirror)", "Scrapr (Douyin Direct)"),
+    BILIBILI("bilibili", "Bilibili", true, "BiliAPI", "Bili HTML5", "Aixi (Bili Mirror)", "Scrapr (Bili Direct)"),
+    THREADS("threads", "Threads", true, "Threadster", "Threads Embed", "Aixi (Threadster Token)", "Scrapr (Threads Direct)"),
+    BANDCAMP("bandcamp", "Bandcamp", true, "Direct Stream", "BandcampDL", "Aixi (BandcampDL)", "Scrapr (BCBits Stream)"),
+    PIXIV("pixiv", "Pixiv", true, "Pixiv Ajax", "Direct Mirror", "Aixi (Pixiv Mirror)", "Scrapr (Pixiv Direct)"),
+    REDDIT("reddit", "Reddit", true, "RapidSave", "Reddit JSON", "Aixi (RapidSave Info)", "Scrapr (Reddit JSON Direct)"),
+    TERABOX("terabox", "TeraBox", true, "Sechno API", "Tera Mirror", "Aixi (Sechno Stream)", "Scrapr (TeraBox Direct)"),
 }
 
 enum class MediaCategory(val labelId: String) {
@@ -64,7 +65,7 @@ enum class MediaMenuAction(val label: String) {
 data class MediaOption(
     val id: String = "",
     val title: String = "",
-    val quality: String = "Asli",
+    val quality: String = "Ori",
     val type: String = "VIDEO", // VIDEO, MP3, IMAGE, PDF
     val url: String = "",
     val fallbackUrl: String? = null,
@@ -72,6 +73,7 @@ data class MediaOption(
     val isAudio: Boolean = false,
     val formatHint: String = "mp4",
     val fileSizeHint: Long? = null,
+    val isVerified: Boolean = false,
 )
 
 @Serializable
@@ -97,6 +99,7 @@ data class ScrapeResult(
     val isPlaylist: Boolean = false,
     val isPhotoPost: Boolean = false,
     val serverUsed: String = "1",
+    val sourceProvider: String = "",
 )
 
 enum class DownloadStatus {
@@ -278,6 +281,22 @@ data class ScraperManifest(
     val rules: List<ScraperRuleOverride> = emptyList(),
 )
 
+enum class ScraperServerSource(val id: String, val label: String) {
+    DEFAULT("default", "Server Bawaan (Manifest)"),
+    AIXI("aixi", "Server Aixi (GitHub)"),
+    SCRAPR("scrapr", "Server Scrapr (coflyn/scrapr/lib)"),
+}
+
+data class PendingServerUpdate(
+    val source: ScraperServerSource,
+    val remoteVersion: String,
+    val remoteSignature: String,
+    val changelog: String,
+    val rawPayload: String,
+    val parsedManifest: ScraperManifest? = null,
+    val detectedModules: List<String> = emptyList(),
+)
+
 data class AppSettings(
     val darkMode: Boolean = false,
     val liveBgEnabled: Boolean = true,
@@ -304,7 +323,8 @@ data class AppSettings(
     val concurrentLimit: Int = 2,
     val batchPhotoMode: String = "all", // all, first, pdf
     val batchFormat: String = "video", // video, audio
-    val preferredServer: String = "ask", // ask, 1, 2, 3 (Aixi)
+    val preferredServer: String = "ask", // ask, 1, 2, 3 (Aixi), 4 (Scrapr)
+    val lastConcreteServer: String = "4", // server fallback remembered when toggling Tanya Dulu off
     val autoFolderPerPlatform: Boolean = true,
     val lockType: LockTypePreset = LockTypePreset.NONE,
     val privacyLockEnabled: Boolean = false,
@@ -317,7 +337,7 @@ data class AppSettings(
     val keepScreenAwake: Boolean = false,
     val autoRetry: Boolean = true,
     val maxRetries: Int = 3,
-    val requestTimeoutSec: Int = 30,
+    val requestTimeoutSec: Int = 20,
     val userAgentPreset: String = "default",
     val headerSpoofing: Boolean = true,
     val forceIpv4: Boolean = false,
@@ -342,8 +362,21 @@ data class AppSettings(
     val activeSkinJson: String = "",
     val skinRepoUrl: String = "https://raw.githubusercontent.com/kruzenlab/alisa-skins/main/skins-index.json",
     val dynamicIslandOverlayEnabled: Boolean = false,
+
+    // 3-Server Scraper Updater Persistence
     val scraperManifestVersion: String = "5.0.0",
     val scraperManifestUrl: String = "https://raw.githubusercontent.com/kruzenlab/alisa-scrapers/main/manifest.json",
     val scraperManifestJson: String = "",
+    val scraperManifestSignature: String = "",
+    val scraperManifestDismissedSig: String = "",
+    val aixiRepoUrl: String = "https://api.github.com/repos/AiraeXiyu/AIXI-DOWNLOADER/commits/main",
+    val aixiInstalledVersion: String = "3.0.0",
+    val aixiInstalledSignature: String = "",
+    val aixiDismissedSignature: String = "",
+    val scraprRepoUrl: String = "https://raw.githubusercontent.com/coflyn/scrapr/main/package.json",
+    val scraprInstalledVersion: String = "0.0.0",
+    val scraprInstalledSignature: String = "",
+    val scraprDismissedSignature: String = "",
+    val scraprModulesJson: String = "",
     val lastScraperUpdateCheck: Long = 0L,
 )
