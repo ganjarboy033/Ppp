@@ -13,7 +13,7 @@ enum class SupportedPlatform(
 ) {
     TIKTOK("tiktok", "TikTok", true, "TikTokIO", "TikDownloader", "Aixi (SnapTik / SSSTik)", "Scrapr (TikWM / MusicalDown)"),
     INSTAGRAM("instagram", "Instagram", true, "InDown", "FastDL / Embed", "Aixi (DownReels)", "Scrapr (Cobalt / SnapInsta)"),
-    YOUTUBE("youtube", "YouTube", true, "Piped Multi-Node", "Invidious Direct", "Aixi (Invidious Multi-Node)", "Scrapr (Cobalt / YT Direct)"),
+    YOUTUBE("youtube", "YouTube", true, "Piped / ytmp3.mobi", "Invidious / ytmp3.gg", "Aixi (Invidious + Fallback)", "Scrapr (Piped / Invidious)"),
     TWITTER("twitter", "X / Twitter", true, "FxTwitter / TVD", "SaveTWT", "Aixi (Tweeload)", "Scrapr (VXTwitter / Direct)"),
     FACEBOOK("facebook", "Facebook", true, "SnapSave", "FDown Mirror", "Aixi (SnapSave Decode)", "Scrapr (FB Direct)"),
     PINTEREST("pinterest", "Pinterest", true, "Direct HTML", "PinImg Ori", "Aixi (PinDown Crypto)", "Scrapr (Pin Resolver)"),

@@ -125,7 +125,7 @@ class ScraprLibEngine(
         )
     }
 
-    // lib/youtube/piped + invidious direct real formats ONLY (zero hardcoded qualities)
+    // lib/youtube/piped + invidious direct real formats ONLY (wajib Video MP4 + Audio)
     private suspend fun scrapeYouTube(url: String): ScrapeResult {
         val listMatch = Regex("""[?&]list=([A-Za-z0-9_-]+)""").find(url)
         if (listMatch != null && !url.contains("watch?v=")) {
@@ -139,6 +139,7 @@ class ScraprLibEngine(
             "https://api.piped.private.coffee",
             "https://pipedapi.drgns.space",
         )
+        var audioOnlyBackup: ScrapeResult? = null
         for (node in pipedNodes) {
             runCatching {
                 val res = http.getString("$node/streams/$ytId", mapOf("Accept" to "application/json"), timeoutSec = 9)
@@ -158,8 +159,9 @@ class ScraprLibEngine(
                     if (!videoOnly && streamUrl.startsWith("http")) {
                         val q = s["quality"]?.jsonPrimitive?.contentOrNull ?: "MP4"
                         val fmt = s["format"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "mp4"
+                        val ext = if (fmt.contains("webm")) "webm" else "mp4"
                         val size = s["contentLength"]?.jsonPrimitive?.longOrNull
-                        options += MediaOption("scrapr_yt_v_$idx", "Video $q (Video+Audio)", q, "VIDEO", streamUrl, formatHint = if (fmt.contains("webm")) "webm" else "mp4", fileSizeHint = size)
+                        options += MediaOption("scrapr_yt_v_$idx", "Video $q (${ext.uppercase()})", q, "VIDEO", streamUrl, formatHint = ext, fileSizeHint = size)
                     }
                 }
                 root["audioStreams"]?.jsonArray?.forEachIndexed { idx, el ->
@@ -174,8 +176,19 @@ class ScraprLibEngine(
                         options += MediaOption("scrapr_yt_a_$idx", "Audio Asli ($kbps ${ext.uppercase()})", kbps, "MP3", streamUrl, isAudio = true, formatHint = ext, fileSizeHint = size)
                     }
                 }
-                if (options.isNotEmpty()) {
+                if (options.any { it.type == "VIDEO" }) {
                     return ScrapeResult(
+                        platform = "YouTube",
+                        title = title,
+                        author = author,
+                        thumbnail = thumb,
+                        sourceUrl = "https://www.youtube.com/watch?v=$ytId",
+                        options = options.distinctBy { it.url },
+                        serverUsed = "4",
+                        sourceProvider = "Scrapr • Piped",
+                    )
+                } else if (options.isNotEmpty() && audioOnlyBackup == null) {
+                    audioOnlyBackup = ScrapeResult(
                         platform = "YouTube",
                         title = title,
                         author = author,
@@ -188,8 +201,16 @@ class ScraprLibEngine(
                 }
             }
         }
-        // Fallback Invidious multi-node jika Piped penuh
-        return aixiFallback.scrapeYouTube(url).copy(serverUsed = "4", sourceProvider = "Scrapr • Invidious")
+        // Fallback Invidious multi-node jika Piped penuh atau belum menghasilkan Video
+        val invResult = runCatching {
+            aixiFallback.scrapeYouTube(url).copy(serverUsed = "4", sourceProvider = "Scrapr • Invidious")
+        }.getOrNull()
+        if (invResult != null && invResult.options.any { it.type == "VIDEO" }) {
+            val merged = (invResult.options + (audioOnlyBackup?.options ?: emptyList())).distinctBy { it.url }
+            return invResult.copy(options = merged)
+        }
+        return invResult ?: audioOnlyBackup ?: SocialVideoScrapers(http).scrapeYouTube(url, "ytmp3mobi")
+            .copy(serverUsed = "4", sourceProvider = "Scrapr • ytmp3.mobi")
     }
 
     // lib/instagram/embed + fastdl

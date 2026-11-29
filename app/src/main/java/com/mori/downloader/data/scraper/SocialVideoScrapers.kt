@@ -3,10 +3,15 @@ package com.mori.downloader.data.scraper
 import com.mori.downloader.data.model.MediaOption
 import com.mori.downloader.data.model.ScrapeResult
 import com.mori.downloader.data.network.HttpClientProvider
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -250,7 +255,7 @@ class SocialVideoScrapers(private val http: HttpClientProvider) {
         )
     }
 
-    // 3. YouTube (Server 1: Piped Multi-Node, Server 2: Invidious Direct — TANPA resolusi palsu)
+    // 3. YouTube (Piped, Invidious, ytmp3.mobi, ytmp3.gg — Wajib Video MP4 + Audio MP3 nyata)
     suspend fun scrapeYouTube(url: String, serverChoice: String = "1"): ScrapeResult {
         val listMatch = Regex("""[?&]list=([A-Za-z0-9_-]+)""").find(url)
         if (listMatch != null && !url.contains("watch?v=")) {
@@ -261,13 +266,252 @@ class SocialVideoScrapers(private val http: HttpClientProvider) {
             ?: error("Tautan YouTube tidak valid")
         val ytId = idMatch.groupValues[1]
 
-        return if (serverChoice == "2") {
-            runCatching { scrapeYouTubeInvidious(ytId, url) }
-                .getOrElse { scrapeYouTubePiped(ytId, url) }
-        } else {
-            runCatching { scrapeYouTubePiped(ytId, url) }
-                .getOrElse { scrapeYouTubeInvidious(ytId, url) }
+        val primary = when (serverChoice) {
+            "ytmp3mobi" -> runCatching { scrapeYouTubeYtmp3Mobi(ytId, url) }
+                .getOrElse { runCatching { scrapeYouTubePiped(ytId, url) }.getOrElse { scrapeYouTubeInvidious(ytId, url) } }
+            "ytmp3gg" -> runCatching { scrapeYouTubeYtmp3Gg(ytId, url) }
+                .getOrElse { runCatching { scrapeYouTubeInvidious(ytId, url) }.getOrElse { scrapeYouTubePiped(ytId, url) } }
+            "2" -> runCatching { scrapeYouTubeInvidious(ytId, url) }
+                .getOrElse { runCatching { scrapeYouTubeYtmp3Gg(ytId, url) }.getOrElse { scrapeYouTubePiped(ytId, url) } }
+            else -> runCatching { scrapeYouTubePiped(ytId, url) }
+                .getOrElse { runCatching { scrapeYouTubeYtmp3Mobi(ytId, url) }.getOrElse { scrapeYouTubeInvidious(ytId, url) } }
         }
+
+        return ensureYouTubeVideoAndAudio(ytId, url, primary)
+    }
+
+    suspend fun ensureYouTubeVideoAndAudio(
+        ytId: String,
+        sourceUrl: String,
+        current: ScrapeResult,
+    ): ScrapeResult {
+        val hasVideo = current.options.any { it.type == "VIDEO" && !it.isAudio && it.url.startsWith("http") }
+        val hasAudio = current.options.any { (it.isAudio || it.type == "MP3") && it.url.startsWith("http") }
+        if (hasVideo && hasAudio) return current
+
+        val merged = current.options.toMutableList()
+        var title = current.title
+        var author = current.author
+        var thumb = current.thumbnail
+
+        val fallbacks: List<suspend () -> ScrapeResult> = listOf(
+            { scrapeYouTubePiped(ytId, sourceUrl) },
+            { scrapeYouTubeInvidious(ytId, sourceUrl) },
+            { scrapeYouTubeYtmp3Mobi(ytId, sourceUrl) },
+            { scrapeYouTubeYtmp3Gg(ytId, sourceUrl) },
+        )
+
+        for (fetcher in fallbacks) {
+            val stillNeedVideo = merged.none { it.type == "VIDEO" && !it.isAudio && it.url.startsWith("http") }
+            val stillNeedAudio = merged.none { (it.isAudio || it.type == "MP3") && it.url.startsWith("http") }
+            if (!stillNeedVideo && !stillNeedAudio) break
+
+            val extra = runCatching { withTimeoutOrNull(14_000L) { fetcher() } }.getOrNull() ?: continue
+            if (title.isBlank() || title == "Video YouTube") title = extra.title
+            if (author.isBlank()) author = extra.author
+            if (thumb.isNullOrBlank()) thumb = extra.thumbnail
+
+            if (stillNeedVideo) {
+                merged += extra.options.filter { it.type == "VIDEO" && !it.isAudio && it.url.startsWith("http") }
+            }
+            if (stillNeedAudio) {
+                merged += extra.options.filter { (it.isAudio || it.type == "MP3") && it.url.startsWith("http") }
+            }
+        }
+
+        return current.copy(
+            title = title,
+            author = author,
+            thumbnail = thumb,
+            options = merged.distinctBy { it.url },
+        )
+    }
+
+    private suspend fun fetchYouTubeOEmbed(ytId: String): Triple<String, String, String>? = runCatching {
+        val res = http.getString(
+            "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$ytId&format=json",
+            mapOf("Accept" to "application/json"),
+            timeoutSec = 5,
+        )
+        if (!res.isSuccessful) return null
+        val obj = json.parseToJsonElement(res.body).jsonObject
+        Triple(
+            obj["title"]?.jsonPrimitive?.contentOrNull ?: "Video YouTube",
+            obj["author_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            obj["thumbnail_url"]?.jsonPrimitive?.contentOrNull ?: "https://i.ytimg.com/vi/$ytId/hqdefault.jpg",
+        )
+    }.getOrNull()
+
+    suspend fun scrapeYouTubeYtmp3Mobi(ytId: String, sourceUrl: String): ScrapeResult = coroutineScope {
+        val apiKey = "ytmp3_572dd96834f5c4a575b198d63e1df13e0caf73667c6fdfe39dc6160fb4246b55"
+        val headerSets = listOf(
+            mapOf("Origin" to "https://ytmp3.mobi", "Referer" to "https://ytmp3.mobi/", "Accept" to "application/json, text/plain, */*"),
+            mapOf("Origin" to "https://ytmp3.gl", "Referer" to "https://ytmp3.gl/", "Accept" to "application/json, text/plain, */*"),
+        )
+
+        suspend fun requestFormat(fmt: String): Pair<String, String?>? {
+            for (headers in headerSets) {
+                val url = runCatching {
+                    val initRaw = http.getString(
+                        "https://fancy-sea-5d3d.holy-breeze-fec5.workers.dev/?m=i&k=$apiKey&v=$ytId&f=$fmt&_=${System.currentTimeMillis()}",
+                        headers,
+                        timeoutSec = 9,
+                    ).body
+                    val initObj = json.parseToJsonElement(initRaw).jsonObject
+                    val parsedTitle = initObj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                    var dlUrl = initObj["downloadURL"]?.jsonPrimitive?.contentOrNull
+                    val progUrl = initObj["progressURL"]?.jsonPrimitive?.contentOrNull
+                    val status = initObj["status"]?.jsonPrimitive?.contentOrNull
+                    if (status == "progress" && !progUrl.isNullOrBlank()) {
+                        for (attempt in 1..10) {
+                            delay(1100)
+                            val pRaw = http.getString("$progUrl&_=${System.currentTimeMillis()}", headers, timeoutSec = 8).body
+                            val pObj = runCatching { json.parseToJsonElement(pRaw).jsonObject }.getOrNull() ?: continue
+                            val pDl = pObj["downloadURL"]?.jsonPrimitive?.contentOrNull
+                            if (!pDl.isNullOrBlank()) dlUrl = pDl
+                            if (pObj["status"]?.jsonPrimitive?.contentOrNull == "download" && !dlUrl.isNullOrBlank()) break
+                            if ((pObj["progress"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0) >= 3 && !dlUrl.isNullOrBlank()) break
+                        }
+                    }
+                    val finalUrl = dlUrl?.takeIf { it.isNotBlank() }?.let {
+                        when {
+                            it.startsWith("//") -> "https:$it"
+                            it.startsWith("/") -> "https://fancy-sea-5d3d.holy-breeze-fec5.workers.dev$it"
+                            else -> it
+                        }
+                    }
+                    if (!finalUrl.isNullOrBlank() && finalUrl.startsWith("http")) finalUrl to parsedTitle else null
+                }.getOrNull()
+                if (url != null) return url
+            }
+            return null
+        }
+
+        val metaDef = async { fetchYouTubeOEmbed(ytId) }
+        val mp4Def = async { withTimeoutOrNull(14_000L) { requestFormat("mp4") } }
+        val mp3Def = async { withTimeoutOrNull(14_000L) { requestFormat("mp3") } }
+
+        val meta = metaDef.await()
+        val mp4Res = mp4Def.await()
+        val mp3Res = mp3Def.await()
+
+        val options = mutableListOf<MediaOption>()
+        if (mp4Res != null) {
+            options += MediaOption(
+                id = "yt_mobi_mp4",
+                title = "Video MP4 (ytmp3.mobi)",
+                quality = "MP4 HD",
+                type = "VIDEO",
+                url = mp4Res.first,
+                isAudio = false,
+                formatHint = "mp4",
+            )
+        }
+        if (mp3Res != null) {
+            options += MediaOption(
+                id = "yt_mobi_mp3",
+                title = "Audio MP3 (ytmp3.mobi)",
+                quality = "MP3",
+                type = "MP3",
+                url = mp3Res.first,
+                isAudio = true,
+                formatHint = "mp3",
+            )
+        }
+
+        if (options.isEmpty()) error("ytmp3.mobi tidak mengembalikan tautan aktif")
+        ScrapeResult(
+            platform = "YouTube",
+            title = mp4Res?.second ?: mp3Res?.second ?: meta?.first ?: "Video YouTube",
+            author = meta?.second.orEmpty(),
+            thumbnail = meta?.third ?: "https://i.ytimg.com/vi/$ytId/hqdefault.jpg",
+            sourceUrl = "https://www.youtube.com/watch?v=$ytId",
+            options = options,
+            serverUsed = "ytmp3mobi",
+            sourceProvider = "ytmp3.mobi",
+        )
+    }
+
+    suspend fun scrapeYouTubeYtmp3Gg(ytId: String, sourceUrl: String): ScrapeResult = coroutineScope {
+        val ggHeaders = mapOf(
+            "Origin" to "https://media.ytmp3.gg",
+            "Referer" to "https://media.ytmp3.gg/",
+            "Accept" to "application/json, text/plain, */*",
+        )
+
+        suspend fun requestConvert1s(payloadType: String, format: String, quality: String): String? {
+            return runCatching {
+                val jsonPayload = """{"url":"https://www.youtube.com/watch?v=$ytId","os":"macos","output":{"type":"$payloadType","format":"$format","quality":"$quality"},"audio":{"bitrate":"128k"}}"""
+                val convRaw = http.postJson("https://hub.convert1s.com/api/download", jsonPayload, ggHeaders, timeoutSec = 10).body
+                val convObj = json.parseToJsonElement(convRaw).jsonObject
+                val direct = convObj["downloadUrl"]?.jsonPrimitive?.contentOrNull
+                if (!direct.isNullOrBlank() && direct.startsWith("http")) return@runCatching direct
+                val statusUrl = convObj["statusUrl"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+                for (poll in 1..10) {
+                    delay(1100)
+                    val pRaw = http.getString(statusUrl, ggHeaders, timeoutSec = 8).body
+                    val pObj = runCatching { json.parseToJsonElement(pRaw).jsonObject }.getOrNull() ?: continue
+                    val st = pObj["status"]?.jsonPrimitive?.contentOrNull
+                    val dl = pObj["downloadUrl"]?.jsonPrimitive?.contentOrNull
+                    if (st == "completed" && !dl.isNullOrBlank() && dl.startsWith("http")) return@runCatching dl
+                    if (st == "error" || st == "failed") return@runCatching null
+                }
+                null
+            }.getOrNull()
+        }
+
+        val metaDef = async { fetchYouTubeOEmbed(ytId) }
+        val mp4Def = async {
+            withTimeoutOrNull(14_000L) {
+                requestConvert1s("video", "mp4", "720")
+                    ?: requestConvert1s("video", "mp4", "360")
+            }
+        }
+        val mp3Def = async {
+            withTimeoutOrNull(14_000L) {
+                requestConvert1s("audio", "mp3", "128")
+            }
+        }
+
+        val meta = metaDef.await()
+        val mp4Url = mp4Def.await()
+        val mp3Url = mp3Def.await()
+
+        val options = mutableListOf<MediaOption>()
+        if (!mp4Url.isNullOrBlank()) {
+            options += MediaOption(
+                id = "yt_gg_mp4",
+                title = "Video MP4 (ytmp3.gg)",
+                quality = "MP4 720p",
+                type = "VIDEO",
+                url = mp4Url,
+                isAudio = false,
+                formatHint = "mp4",
+            )
+        }
+        if (!mp3Url.isNullOrBlank()) {
+            options += MediaOption(
+                id = "yt_gg_mp3",
+                title = "Audio MP3 128kbps (ytmp3.gg)",
+                quality = "128kbps",
+                type = "MP3",
+                url = mp3Url,
+                isAudio = true,
+                formatHint = "mp3",
+            )
+        }
+
+        if (options.isEmpty()) error("ytmp3.gg tidak mengembalikan tautan aktif")
+        ScrapeResult(
+            platform = "YouTube",
+            title = meta?.first ?: "Video YouTube",
+            author = meta?.second.orEmpty(),
+            thumbnail = meta?.third ?: "https://i.ytimg.com/vi/$ytId/hqdefault.jpg",
+            sourceUrl = "https://www.youtube.com/watch?v=$ytId",
+            options = options,
+            serverUsed = "ytmp3gg",
+            sourceProvider = "ytmp3.gg",
+        )
     }
 
     private suspend fun scrapeYouTubePiped(ytId: String, sourceUrl: String): ScrapeResult {
@@ -278,6 +522,8 @@ class SocialVideoScrapers(private val http: HttpClientProvider) {
             "https://pipedapi.drgns.space",
         )
         var lastErr = "Node Piped tidak merespons"
+        var audioOnlyBackup: ScrapeResult? = null
+
         for (node in nodes) {
             try {
                 val res = http.getString("$node/streams/$ytId", mapOf("Accept" to "application/json"), timeoutSec = 9)
@@ -297,19 +543,20 @@ class SocialVideoScrapers(private val http: HttpClientProvider) {
 
                 root["videoStreams"]?.jsonArray?.forEachIndexed { idx, el ->
                     val s = el.jsonObject
-                    val videoOnly = s["videoOnly"]?.jsonPrimitive?.contentOrNull == "true"
+                    val videoOnly = s["videoOnly"]?.jsonPrimitive?.booleanOrNull == true
                     val streamUrl = s["url"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
                     if (!videoOnly && streamUrl.startsWith("http")) {
                         val q = s["quality"]?.jsonPrimitive?.contentOrNull ?: "MP4"
                         val fmt = s["format"]?.jsonPrimitive?.contentOrNull?.lowercase() ?: "mp4"
+                        val ext = if (fmt.contains("webm")) "webm" else "mp4"
                         val size = s["contentLength"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
                         options += MediaOption(
                             id = "yt_piped_v_$idx",
-                            title = "Video $q (Dengan Audio)",
+                            title = "Video $q (${ext.uppercase()})",
                             quality = q,
                             type = "VIDEO",
                             url = streamUrl,
-                            formatHint = if (fmt.contains("webm")) "webm" else "mp4",
+                            formatHint = ext,
                             fileSizeHint = size,
                         )
                     }
@@ -337,8 +584,19 @@ class SocialVideoScrapers(private val http: HttpClientProvider) {
                     }
                 }
 
-                if (options.isNotEmpty()) {
+                if (options.any { it.type == "VIDEO" }) {
                     return ScrapeResult(
+                        platform = "YouTube",
+                        title = title,
+                        author = author,
+                        thumbnail = thumb,
+                        sourceUrl = "https://www.youtube.com/watch?v=$ytId",
+                        options = options.distinctBy { it.url },
+                        serverUsed = "1",
+                        sourceProvider = "Server 1 • Piped",
+                    )
+                } else if (options.isNotEmpty() && audioOnlyBackup == null) {
+                    audioOnlyBackup = ScrapeResult(
                         platform = "YouTube",
                         title = title,
                         author = author,
@@ -353,7 +611,7 @@ class SocialVideoScrapers(private val http: HttpClientProvider) {
                 lastErr = e.message ?: "Galat node Piped"
             }
         }
-        error("Server Piped YouTube gagal: $lastErr")
+        return audioOnlyBackup ?: error("Server Piped YouTube gagal: $lastErr")
     }
 
     private suspend fun scrapeYouTubeInvidious(ytId: String, sourceUrl: String): ScrapeResult {
@@ -364,6 +622,8 @@ class SocialVideoScrapers(private val http: HttpClientProvider) {
             "https://invidious.tiekoetter.com",
         )
         var lastErr = "Tidak ada node Invidious yang merespons"
+        var audioOnlyBackup: ScrapeResult? = null
+
         for (inst in instances) {
             try {
                 val res = http.getString(
@@ -391,7 +651,7 @@ class SocialVideoScrapers(private val http: HttpClientProvider) {
                     if (streamUrl.startsWith("http")) {
                         val qLabel = st["qualityLabel"]?.jsonPrimitive?.contentOrNull ?: st["quality"]?.jsonPrimitive?.contentOrNull ?: "MP4"
                         val container = st["container"]?.jsonPrimitive?.contentOrNull ?: "mp4"
-                        options += MediaOption("yt_inv_v_$idx", "Video $qLabel (Dengan Audio)", qLabel, "VIDEO", streamUrl, formatHint = container)
+                        options += MediaOption("yt_inv_v_$idx", "Video $qLabel (${container.uppercase()})", qLabel, "VIDEO", streamUrl, formatHint = container)
                     }
                 }
 
@@ -408,8 +668,19 @@ class SocialVideoScrapers(private val http: HttpClientProvider) {
                     }
                 }
 
-                if (options.isNotEmpty()) {
+                if (options.any { it.type == "VIDEO" }) {
                     return ScrapeResult(
+                        platform = "YouTube",
+                        title = title,
+                        author = author,
+                        thumbnail = thumb,
+                        sourceUrl = "https://www.youtube.com/watch?v=$ytId",
+                        options = options.distinctBy { it.url },
+                        serverUsed = "2",
+                        sourceProvider = "Server 2 • Invidious",
+                    )
+                } else if (options.isNotEmpty() && audioOnlyBackup == null) {
+                    audioOnlyBackup = ScrapeResult(
                         platform = "YouTube",
                         title = title,
                         author = author,
@@ -424,7 +695,7 @@ class SocialVideoScrapers(private val http: HttpClientProvider) {
                 lastErr = e.message ?: "Galat Invidious"
             }
         }
-        error("Server Invidious YouTube gagal: $lastErr")
+        return audioOnlyBackup ?: error("Server Invidious YouTube gagal: $lastErr")
     }
 
     private suspend fun scrapeYouTubePlaylist(listId: String, sourceUrl: String): ScrapeResult {
@@ -446,9 +717,18 @@ class SocialVideoScrapers(private val http: HttpClientProvider) {
                             runCatching {
                                 val stRes = http.getString("$node/streams/$vidId", mapOf("Accept" to "application/json"), timeoutSec = 7)
                                 val stRoot = json.parseToJsonElement(stRes.body).jsonObject
+                                val bestVideo = stRoot["videoStreams"]?.jsonArray?.firstOrNull {
+                                    it.jsonObject["videoOnly"]?.jsonPrimitive?.booleanOrNull != true &&
+                                        it.jsonObject["url"]?.jsonPrimitive?.contentOrNull?.startsWith("http") == true
+                                }?.jsonObject
+                                if (bestVideo != null) {
+                                    val vUrl = bestVideo["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                    val vQuality = bestVideo["quality"]?.jsonPrimitive?.contentOrNull ?: "MP4"
+                                    options += MediaOption("yt_pl_v_$idx", "$vidTitle ($vQuality)", vQuality, "VIDEO", vUrl, formatHint = "mp4")
+                                }
                                 val bestAudio = stRoot["audioStreams"]?.jsonArray?.firstOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
                                 if (!bestAudio.isNullOrBlank()) {
-                                    options += MediaOption("yt_pl_a_$idx", vidTitle, "Audio Asli", "MP3", bestAudio, isAudio = true, formatHint = "m4a")
+                                    options += MediaOption("yt_pl_a_$idx", "$vidTitle (Audio)", "Audio Asli", "MP3", bestAudio, isAudio = true, formatHint = "m4a")
                                 }
                             }
                         }

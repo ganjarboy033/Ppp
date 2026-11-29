@@ -139,6 +139,8 @@ fun HomeScreen(
         "2" -> "Server 2"
         "3" -> "Server Aixi"
         "4" -> "Server Scrapr"
+        "ytmp3mobi" -> "ytmp3.mobi"
+        "ytmp3gg" -> "ytmp3.gg"
         else -> "Tanya Dulu"
     }
 
@@ -364,7 +366,9 @@ fun HomeScreen(
             uiState.scrapeResult?.let { res ->
                 MoriCard(modifier = Modifier.fillMaxWidth().testTag("analysis_result_card")) {
                     val primaryStream = res.options.firstOrNull {
-                        it.url.startsWith("http") && (it.type == "VIDEO" || it.isAudio || it.type == "MP3")
+                        it.url.startsWith("http") && it.type == "VIDEO" && !it.isAudio
+                    } ?: res.options.firstOrNull {
+                        it.url.startsWith("http") && (it.isAudio || it.type == "MP3")
                     }
                     val isStreamPreview = livePreviewEnabled && primaryStream != null && res.carouselImages.isEmpty()
 
@@ -449,6 +453,8 @@ fun HomeScreen(
                                     "4" -> "Server Scrapr"
                                     "3" -> "Server Aixi"
                                     "2" -> "Server 2"
+                                    "ytmp3mobi" -> "ytmp3.mobi"
+                                    "ytmp3gg" -> "ytmp3.gg"
                                     else -> "Server 1"
                                 }
                                 val providerShort = res.sourceProvider.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
@@ -650,6 +656,20 @@ fun HomeScreen(
                     ) {
                         Text("Server 2 — ${plat.server2Label}")
                     }
+                    if (plat == SupportedPlatform.YOUTUBE) {
+                        OutlinedButton(
+                            onClick = { viewModel.selectServerAndAnalyze("ytmp3mobi") },
+                            modifier = Modifier.fillMaxWidth().testTag("server_choice_ytmp3mobi"),
+                        ) {
+                            Text("ytmp3.mobi — Video MP4 + Audio MP3")
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.selectServerAndAnalyze("ytmp3gg") },
+                            modifier = Modifier.fillMaxWidth().testTag("server_choice_ytmp3gg"),
+                        ) {
+                            Text("ytmp3.gg — Video MP4 + Audio MP3")
+                        }
+                    }
                 }
             },
             confirmButton = {},
@@ -661,6 +681,20 @@ fun HomeScreen(
 
     // Dialog Ganti Server Cepat
     if (uiState.showQuickServerSwitcher) {
+        val isYouTubeActive = uiState.scrapeResult?.platform == "YouTube" ||
+            uiState.urlInput.contains("youtube.com", ignoreCase = true) ||
+            uiState.urlInput.contains("youtu.be", ignoreCase = true)
+        val quickServerItems = buildList {
+            add("ask" to "Tanya Setiap Kali (Mode Mori)")
+            add("4" to "Server 4 (Scrapr — coflyn/scrapr)")
+            add("3" to "Server 3 (Aixi — AIXI-DOWNLOADER)")
+            add("1" to "Server 1 (Utama / Ori)")
+            add("2" to "Server 2 (Cadangan / Mirror)")
+            if (isYouTubeActive) {
+                add("ytmp3mobi" to "ytmp3.mobi (Video MP4 + Audio MP3)")
+                add("ytmp3gg" to "ytmp3.gg (Video MP4 + Audio MP3)")
+            }
+        }
         AlertDialog(
             onDismissRequest = { viewModel.dismissQuickServerSwitcher() },
             title = { Text("Ganti Server Aktif") },
@@ -670,13 +704,7 @@ fun HomeScreen(
                         "Pilih mode tanya otomatis atau kunci ke salah satu server:",
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    listOf(
-                        "ask" to "Tanya Setiap Kali (Mode Mori)",
-                        "4" to "Server 4 (Scrapr — coflyn/scrapr)",
-                        "3" to "Server 3 (Aixi — AIXI-DOWNLOADER)",
-                        "1" to "Server 1 (Utama / Ori)",
-                        "2" to "Server 2 (Cadangan / Mirror)",
-                    ).forEach { (id, title) ->
+                    quickServerItems.forEach { (id, title) ->
                         OutlinedButton(
                             onClick = { viewModel.switchSessionServer(id) },
                             modifier = Modifier.fillMaxWidth(),

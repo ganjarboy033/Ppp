@@ -120,11 +120,15 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         _uiState.update { it.copy(activeServerOverride = serverId, showQuickServerSwitcher = false) }
-        viewModelScope.launch { settingsRepo.setPreferredServer(serverId) }
+        if (serverId in setOf("1", "2", "3", "4")) {
+            viewModelScope.launch { settingsRepo.setPreferredServer(serverId) }
+        }
         val label = when (serverId) {
             "1" -> "Server 1"
             "2" -> "Server 2"
             "3" -> "Server Aixi"
+            "ytmp3mobi" -> "ytmp3.mobi (Video + MP3)"
+            "ytmp3gg" -> "ytmp3.gg (Video + MP3)"
             else -> "Server Scrapr"
         }
         _toasts.tryEmit("Server aktif diubah ke $label")
@@ -264,10 +268,13 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playLiveResultInFullPlayer(res: ScrapeResult) {
-        val playable = res.options.firstOrNull { it.type == "VIDEO" || it.type == "MP3" || it.isAudio }
-            ?: res.options.firstOrNull()
+        val playable = res.options.firstOrNull {
+            it.type == "VIDEO" && !it.isAudio && it.url.startsWith("http")
+        } ?: res.options.firstOrNull {
+            (it.isAudio || it.type == "MP3") && it.url.startsWith("http")
+        } ?: res.options.firstOrNull { it.url.startsWith("http") }
         if (playable == null) {
-            _toasts.tryEmit("Tidak ada aliran media yang dapat diputar")
+            _toasts.tryEmit("Tidak ada aliran media langsung yang dapat diputar")
             return
         }
         val isVideo = !playable.isAudio && playable.type != "MP3"

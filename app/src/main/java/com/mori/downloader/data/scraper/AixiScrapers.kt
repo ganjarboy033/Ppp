@@ -202,7 +202,7 @@ class AixiScrapers(private val http: HttpClientProvider) {
         )
     }
 
-    // 3. YouTube (Aixi: Multi-node Invidious API)
+    // 3. YouTube (Aixi: Multi-node Invidious API — Wajib prioritaskan Video + Audio nyata)
     suspend fun scrapeYouTube(url: String): ScrapeResult {
         val videoId = extractYouTubeId(url) ?: error("Tautan YouTube tidak valid")
         val instances = listOf(
@@ -212,11 +212,13 @@ class AixiScrapers(private val http: HttpClientProvider) {
             "https://invidious.tiekoetter.com",
         )
         var lastErr = "Tidak ada node Invidious yang merespons"
+        var audioOnlyBackup: ScrapeResult? = null
         for (inst in instances) {
             try {
                 val res = http.getString(
                     "$inst/api/v1/videos/${URLEncoder.encode(videoId, "UTF-8")}?hl=id&region=ID",
                     mapOf("Accept" to "application/json"),
+                    timeoutSec = 9,
                 )
                 if (!res.isSuccessful) {
                     lastErr = "HTTP ${res.code} dari $inst"
@@ -234,26 +236,40 @@ class AixiScrapers(private val http: HttpClientProvider) {
 
                 data["formatStreams"]?.jsonArray?.forEachIndexed { idx, el ->
                     val st = el.jsonObject
-                    val streamUrl = st["url"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
-                    val qLabel = st["qualityLabel"]?.jsonPrimitive?.contentOrNull ?: st["quality"]?.jsonPrimitive?.contentOrNull ?: "MP4"
-                    val container = st["container"]?.jsonPrimitive?.contentOrNull ?: "mp4"
-                    options += MediaOption("aixi_yt_v_$idx", "Video $qLabel", qLabel, "VIDEO", streamUrl, formatHint = container)
+                    val rawUrl = st["url"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
+                    val streamUrl = if (rawUrl.startsWith("/")) "$inst$rawUrl" else rawUrl
+                    if (streamUrl.startsWith("http")) {
+                        val qLabel = st["qualityLabel"]?.jsonPrimitive?.contentOrNull ?: st["quality"]?.jsonPrimitive?.contentOrNull ?: "MP4"
+                        val container = st["container"]?.jsonPrimitive?.contentOrNull ?: "mp4"
+                        options += MediaOption("aixi_yt_v_$idx", "Video $qLabel (${container.uppercase()})", qLabel, "VIDEO", streamUrl, formatHint = container)
+                    }
                 }
 
                 data["adaptiveFormats"]?.jsonArray?.forEachIndexed { idx, el ->
                     val af = el.jsonObject
                     val mime = af["type"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
-                    val streamUrl = af["url"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
-                    if (mime.contains("audio/")) {
+                    val rawUrl = af["url"]?.jsonPrimitive?.contentOrNull ?: return@forEachIndexed
+                    val streamUrl = if (rawUrl.startsWith("/")) "$inst$rawUrl" else rawUrl
+                    if (mime.contains("audio/") && streamUrl.startsWith("http")) {
                         val br = af["bitrate"]?.jsonPrimitive?.contentOrNull.orEmpty()
                         val container = af["container"]?.jsonPrimitive?.contentOrNull ?: "m4a"
                         val kbps = br.toLongOrNull()?.let { "${it / 1000}kbps" } ?: "Audio"
-                        options += MediaOption("aixi_yt_a_$idx", "Audio ($kbps)", kbps, "MP3", streamUrl, isAudio = true, formatHint = container)
+                        options += MediaOption("aixi_yt_a_$idx", "Audio ($kbps ${container.uppercase()})", kbps, "MP3", streamUrl, isAudio = true, formatHint = container)
                     }
                 }
 
-                if (options.isNotEmpty()) {
+                if (options.any { it.type == "VIDEO" }) {
                     return ScrapeResult(
+                        platform = "YouTube",
+                        title = title,
+                        author = author,
+                        thumbnail = thumb,
+                        sourceUrl = url,
+                        options = options.distinctBy { it.url },
+                        serverUsed = "3",
+                    )
+                } else if (options.isNotEmpty() && audioOnlyBackup == null) {
+                    audioOnlyBackup = ScrapeResult(
                         platform = "YouTube",
                         title = title,
                         author = author,
@@ -267,7 +283,7 @@ class AixiScrapers(private val http: HttpClientProvider) {
                 lastErr = e.message ?: "Error node Invidious"
             }
         }
-        error("Server Aixi YouTube gagal: $lastErr")
+        return audioOnlyBackup ?: error("Server Aixi YouTube gagal: $lastErr")
     }
 
     private fun extractYouTubeId(url: String): String? {

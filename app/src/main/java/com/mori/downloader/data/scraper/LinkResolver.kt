@@ -195,62 +195,75 @@ class LinkResolver(private val http: HttpClientProvider) {
         val format = parts.getOrElse(1) { "mp3" }
         val quality = parts.getOrElse(2) { "128" }
 
-        // Engine 1: ytmp3.mobi worker
+        // Engine 1: ytmp3.mobi worker (mendukung f=mp4 video dan f=mp3 audio)
         runCatching {
-            onStatus("Converting via ytmp3.mobi…")
+            onStatus("Mengonversi via ytmp3.mobi ($format)…")
             val apiKey = "ytmp3_572dd96834f5c4a575b198d63e1df13e0caf73667c6fdfe39dc6160fb4246b55"
-            val headers = mapOf("Origin" to "https://ytmp3.gl", "Referer" to "https://ytmp3.gl/", "Accept" to "application/json, text/plain, */*")
-            val initRaw = http.getString("https://fancy-sea-5d3d.holy-breeze-fec5.workers.dev/?m=i&k=$apiKey&v=$ytId&f=$format&_=${System.currentTimeMillis()}", headers).body
-            val initObj = json.parseToJsonElement(initRaw).jsonObject
-            var dlUrl = initObj["downloadURL"]?.jsonPrimitive?.contentOrNull
-            val progUrl = initObj["progressURL"]?.jsonPrimitive?.contentOrNull
-            val status = initObj["status"]?.jsonPrimitive?.contentOrNull
-            if (status == "progress" && !progUrl.isNullOrBlank()) {
-                for (attempt in 1..25) {
-                    if (isCancelled()) error("Cancelled")
-                    delay(1500)
-                    onStatus("Converting YouTube ($attempt/25)…")
-                    val pRaw = http.getString("$progUrl&_=${System.currentTimeMillis()}", headers).body
-                    val pObj = json.parseToJsonElement(pRaw).jsonObject
-                    val pDl = pObj["downloadURL"]?.jsonPrimitive?.contentOrNull
-                    if (!pDl.isNullOrBlank()) dlUrl = pDl
-                    if (pObj["status"]?.jsonPrimitive?.contentOrNull == "download" && !dlUrl.isNullOrBlank()) break
-                    if ((pObj["progress"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0) >= 3) break
+            val headerCandidates = listOf(
+                mapOf("Origin" to "https://ytmp3.mobi", "Referer" to "https://ytmp3.mobi/", "Accept" to "application/json, text/plain, */*"),
+                mapOf("Origin" to "https://ytmp3.gl", "Referer" to "https://ytmp3.gl/", "Accept" to "application/json, text/plain, */*"),
+            )
+            for (headers in headerCandidates) {
+                val initRaw = http.getString(
+                    "https://fancy-sea-5d3d.holy-breeze-fec5.workers.dev/?m=i&k=$apiKey&v=$ytId&f=$format&_=${System.currentTimeMillis()}",
+                    headers,
+                    timeoutSec = 10,
+                ).body
+                val initObj = runCatching { json.parseToJsonElement(initRaw).jsonObject }.getOrNull() ?: continue
+                var dlUrl = initObj["downloadURL"]?.jsonPrimitive?.contentOrNull
+                val progUrl = initObj["progressURL"]?.jsonPrimitive?.contentOrNull
+                val status = initObj["status"]?.jsonPrimitive?.contentOrNull
+                if (status == "progress" && !progUrl.isNullOrBlank()) {
+                    for (attempt in 1..20) {
+                        if (isCancelled()) error("Cancelled")
+                        delay(1200)
+                        onStatus("Mengonversi via ytmp3.mobi ($attempt/20)…")
+                        val pRaw = http.getString("$progUrl&_=${System.currentTimeMillis()}", headers, timeoutSec = 10).body
+                        val pObj = runCatching { json.parseToJsonElement(pRaw).jsonObject }.getOrNull() ?: continue
+                        val pDl = pObj["downloadURL"]?.jsonPrimitive?.contentOrNull
+                        if (!pDl.isNullOrBlank()) dlUrl = pDl
+                        if (pObj["status"]?.jsonPrimitive?.contentOrNull == "download" && !dlUrl.isNullOrBlank()) break
+                        if ((pObj["progress"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0) >= 3 && !dlUrl.isNullOrBlank()) break
+                    }
                 }
-            }
-            if (!dlUrl.isNullOrBlank()) {
-                return when {
-                    dlUrl.startsWith("//") -> "https:$dlUrl"
-                    dlUrl.startsWith("/") -> "https://fancy-sea-5d3d.holy-breeze-fec5.workers.dev$dlUrl"
-                    else -> dlUrl
+                if (!dlUrl.isNullOrBlank()) {
+                    return when {
+                        dlUrl.startsWith("//") -> "https:$dlUrl"
+                        dlUrl.startsWith("/") -> "https://fancy-sea-5d3d.holy-breeze-fec5.workers.dev$dlUrl"
+                        else -> dlUrl
+                    }
                 }
             }
         }
 
-        // Engine 2: convert1s / ytmp3.gg
-        onStatus("Converting via ytmp3.gg…")
+        // Engine 2: convert1s / ytmp3.gg (mendukung video mp4 dan audio mp3)
+        onStatus("Mengonversi via ytmp3.gg ($format)…")
         val ggHeaders = mapOf(
             "Origin" to "https://media.ytmp3.gg",
             "Referer" to "https://media.ytmp3.gg/",
             "Accept" to "application/json, text/plain, */*",
         )
         val payloadType = if (format == "mp4") "video" else "audio"
-        val jsonPayload = """{"url":"https://www.youtube.com/watch?v=$ytId","os":"macos","output":{"type":"$payloadType","format":"$format","quality":"$quality"},"audio":{"bitrate":"128k"}}"""
+        val effectiveQuality = if (format == "mp4" && quality == "128") "720" else quality
+        val jsonPayload = """{"url":"https://www.youtube.com/watch?v=$ytId","os":"macos","output":{"type":"$payloadType","format":"$format","quality":"$effectiveQuality"},"audio":{"bitrate":"128k"}}"""
         val convRaw = http.postJson("https://hub.convert1s.com/api/download", jsonPayload, ggHeaders).body
-        val statusUrl = json.parseToJsonElement(convRaw).jsonObject["statusUrl"]?.jsonPrimitive?.contentOrNull
-            ?: error("YouTube conversion server did not return a status URL")
+        val convObj = json.parseToJsonElement(convRaw).jsonObject
+        val directUrl = convObj["downloadUrl"]?.jsonPrimitive?.contentOrNull
+        if (!directUrl.isNullOrBlank()) return directUrl
+        val statusUrl = convObj["statusUrl"]?.jsonPrimitive?.contentOrNull
+            ?: error("Server ytmp3.gg tidak mengembalikan URL status")
 
-        repeat(28) { poll ->
+        repeat(24) { poll ->
             if (isCancelled()) error("Cancelled")
-            onStatus("Converting YouTube (${poll + 1}/28)…")
-            delay(1500)
+            onStatus("Mengonversi via ytmp3.gg (${poll + 1}/24)…")
+            delay(1200)
             val pRaw = http.getString(statusUrl, ggHeaders).body
             val pObj = json.parseToJsonElement(pRaw).jsonObject
             val st = pObj["status"]?.jsonPrimitive?.contentOrNull
             val dl = pObj["downloadUrl"]?.jsonPrimitive?.contentOrNull
             if (st == "completed" && !dl.isNullOrBlank()) return dl
-            if (st == "error" || st == "failed") error("YouTube conversion failed on server")
+            if (st == "error" || st == "failed") error("Konversi YouTube gagal di ytmp3.gg")
         }
-        error("YouTube conversion timed out")
+        error("Konversi YouTube melebihi batas waktu")
     }
 }

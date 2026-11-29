@@ -61,25 +61,82 @@ class ScraperRepository(
             error("Scraper ${platform.displayName} dinonaktifkan oleh manifest: ${activeRule.note}")
         }
 
-        val primaryServer = serverOverride?.takeIf { it in setOf("1", "2", "3", "4") }
-            ?: settings.preferredServer.takeIf { it in setOf("1", "2", "3", "4") }
-            ?: settings.lastConcreteServer.takeIf { it in setOf("1", "2", "3", "4") }
-            ?: "4"
+        val validYoutubeServers = setOf("1", "2", "3", "4", "ytmp3mobi", "ytmp3gg")
+        val validGeneralServers = setOf("1", "2", "3", "4")
+        val primaryServer = if (platform == SupportedPlatform.YOUTUBE) {
+            serverOverride?.takeIf { it in validYoutubeServers }
+                ?: settings.preferredServer.takeIf { it in validGeneralServers }
+                ?: settings.lastConcreteServer.takeIf { it in validGeneralServers }
+                ?: "4"
+        } else {
+            serverOverride?.takeIf { it in validGeneralServers }
+                ?: settings.preferredServer.takeIf { it in validGeneralServers }
+                ?: settings.lastConcreteServer.takeIf { it in validGeneralServers }
+                ?: "4"
+        }
 
         // Urutan server: Server pilihan pengguna terlebih dahulu -> fallback otomatis ke server lain jika gagal / 0 stream aktif
-        val serverOrder = listOf(primaryServer, "4", "3", "1", "2").distinct()
+        val serverOrder = if (platform == SupportedPlatform.YOUTUBE) {
+            listOf(primaryServer, "4", "3", "1", "2", "ytmp3mobi", "ytmp3gg").distinct()
+        } else {
+            listOf(primaryServer, "4", "3", "1", "2").distinct()
+        }
         var lastError: Throwable? = null
 
         for (srv in serverOrder) {
             try {
                 val rawResult = runOnServer(platform, url, srv)
-                val verifiedOptions = verifyAndPrioritizeOriOptions(
+                var verifiedOptions = verifyAndPrioritizeOriOptions(
                     rawOptions = rawResult.options,
                     platformId = platform.id,
                     enableSpoofing = settings.headerSpoofing,
                 )
                 if (verifiedOptions.isNotEmpty()) {
-                    val providerName = rawResult.sourceProvider.ifBlank { defaultProviderLabel(platform, srv) }
+                    var providerName = rawResult.sourceProvider.ifBlank { defaultProviderLabel(platform, srv) }
+
+                    // Untuk YouTube (non-playlist): jika hasil terverifikasi belum memiliki Video (MP4) atau Audio (MP3),
+                    // lakukan fallback otomatis ke server video/audio lain & gabungkan aliran nyata yang lolos verifikasi!
+                    if (platform == SupportedPlatform.YOUTUBE && !rawResult.isPlaylist) {
+                        var hasVideo = verifiedOptions.any { it.type == "VIDEO" && !it.isAudio && it.url.startsWith("http") }
+                        var hasAudio = verifiedOptions.any { (it.isAudio || it.type == "MP3") && it.url.startsWith("http") }
+
+                        if (!hasVideo || !hasAudio) {
+                            val combined = verifiedOptions.toMutableList()
+                            for (fallbackSrv in serverOrder) {
+                                if (fallbackSrv == srv) continue
+                                if (hasVideo && hasAudio) break
+                                val extraRaw = runCatching {
+                                    withTimeoutOrNull(18_000L) { runOnServer(platform, url, fallbackSrv) }
+                                }.getOrNull() ?: continue
+                                val extraVerified = verifyAndPrioritizeOriOptions(
+                                    rawOptions = extraRaw.options,
+                                    platformId = platform.id,
+                                    enableSpoofing = settings.headerSpoofing,
+                                )
+                                if (!hasVideo) {
+                                    val extraVideos = extraVerified.filter { it.type == "VIDEO" && !it.isAudio && it.url.startsWith("http") }
+                                    if (extraVideos.isNotEmpty()) {
+                                        combined += extraVideos
+                                        hasVideo = true
+                                        if (!providerName.contains("+")) {
+                                            providerName = "$providerName + ${defaultProviderLabel(platform, fallbackSrv)}"
+                                        }
+                                    }
+                                }
+                                if (!hasAudio) {
+                                    val extraAudios = extraVerified.filter { (it.isAudio || it.type == "MP3") && it.url.startsWith("http") }
+                                    if (extraAudios.isNotEmpty()) {
+                                        combined += extraAudios
+                                        hasAudio = true
+                                    }
+                                }
+                            }
+                            verifiedOptions = combined
+                                .distinctBy { it.url }
+                                .sortedByDescending { optionPriorityScore(it) }
+                        }
+                    }
+
                     return rawResult.copy(
                         options = verifiedOptions,
                         serverUsed = srv,
@@ -96,6 +153,7 @@ class ScraperRepository(
 
     private suspend fun runOnServer(platform: SupportedPlatform, url: String, server: String): ScrapeResult {
         return when (server) {
+            "ytmp3mobi", "ytmp3gg" -> social.scrapeYouTube(url, server)
             "4" -> scrapr.scrape(platform, url)
             "3" -> runAixi(platform, url)
             else -> runStandard(platform, url, server)
@@ -185,7 +243,7 @@ class ScraperRepository(
                     } else {
                         null
                     }
-                } else if (linkResolver.needsAsyncResolving(url) && !url.startsWith("youtube_resolve:")) {
+                } else if (linkResolver.needsAsyncResolving(url) && !url.startsWith("youtube_resolve:") && !url.startsWith("ytmp3gg_resolve:")) {
                     // Token resolver non-YouTube (seperti Spotify / Apple Music) hanya lolos bila token non-kosong
                     opt.copy(isVerified = true)
                 } else {
@@ -204,6 +262,9 @@ class ScraperRepository(
             opt.isAudio || opt.type == "MP3" -> score += 5_000
             else -> score += 2_000
         }
+        if (opt.formatHint.equals("mp4", ignoreCase = true)) {
+            score += 300
+        }
         val text = "${opt.title} ${opt.quality}".lowercase()
         if (text.contains("ori") || text.contains("hd") || text.contains("tanpa watermark") || text.contains("no watermark")) {
             score += 1_500
@@ -218,6 +279,8 @@ class ScraperRepository(
     }
 
     private fun defaultProviderLabel(platform: SupportedPlatform, server: String): String = when (server) {
+        "ytmp3mobi" -> "ytmp3.mobi (Video MP4 + MP3)"
+        "ytmp3gg" -> "ytmp3.gg (Video MP4 + MP3)"
         "4" -> "Server 4 • ${platform.server4Label}"
         "3" -> "Server 3 • ${platform.server3Label}"
         "2" -> "Server 2 • ${platform.server2Label}"
