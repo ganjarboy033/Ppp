@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Alisa</string>
+    <string name="app_tagline">Simpan apa saja, dari mana saja.</string>
+    <string name="share_quick_save">Alisa Quick Save</string>
+    <string name="notif_channel_download">Unduhan Latar Belakang Alisa</string>
+    <string name="notif_channel_download_desc">Menjaga unduhan media Alisa tetap berjalan di latar belakang</string>
+    <string name="notif_channel_complete">Unduhan Alisa</string>
+    <string name="notif_channel_complete_desc">Notifikasi untuk unduhan selesai maupun gagal</string>
+    <string name="notif_channel_playback">Pemutar Media Alisa</string>
+    <string name="notif_channel_playback_desc">Pemutaran musik, video, MixTools FX, dan Audio 8D di latar belakang</string>
+    <string name="notif_downloading">Mengunduh media…</string>
+    <string name="notif_downloader_title">Alisa Downloader</string>
+    <string name="notif_complete">Unduhan selesai</string>
+    <string name="notif_failed">Unduhan gagal</string>
+
+    <string name="nav_home">Beranda</string>
+    <string name="nav_gallery">Galeri</string>
+    <string name="nav_tools">Alat</string>
+    <string name="nav_history">Riwayat</string>
+    <string name="nav_settings">Setelan</string>
+
+    <string name="btn_analyze">Analisis</string>
+    <string name="btn_analyze_batch">Analisis Massal</string>
+    <string name="btn_paste">Tempel</string>
+    <string name="btn_clear">Bersihkan</string>
+    <string name="btn_batch">Massal</string>
+    <string name="btn_cancel">Batal</string>
+    <string name="btn_confirm">Konfirmasi</string>
+    <string name="btn_delete">Hapus</string>
+    <string name="btn_share">Bagikan</string>
+    <string name="btn_download">Unduh</string>
+    <string name="btn_save">Simpan</string>
+    <string name="btn_close">Tutup</string>
+
+    <string name="hint_paste_link">Tempel tautan media di sini…</string>
+    <string name="hint_batch_links">Tempel beberapa tautan (satu per baris)…</string>
+    <string name="hint_search_gallery">Cari media tersimpan…</string>
+</resources>

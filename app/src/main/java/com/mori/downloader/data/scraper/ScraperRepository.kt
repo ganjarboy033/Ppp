@@ -1,0 +1,160 @@
+package com.mori.downloader.data.scraper
+
+import com.mori.downloader.data.local.SettingsRepository
+import com.mori.downloader.data.model.ScrapeResult
+import com.mori.downloader.data.model.SupportedPlatform
+import com.mori.downloader.data.network.HttpClientProvider
+
+class ScraperRepository(
+    private val http: HttpClientProvider,
+    private val settingsRepository: SettingsRepository,
+    private val manifestUpdater: ScraperManifestUpdater? = null,
+) {
+    private val social = SocialVideoScrapers(http)
+    private val audioImage = AudioAndImageScrapers(http)
+    private val aixi = AixiScrapers(http)
+
+    fun detectPlatform(url: String): SupportedPlatform? {
+        val lower = url.lowercase()
+        return when {
+            lower.contains("tiktok.com") || lower.contains("tt.site") -> SupportedPlatform.TIKTOK
+            lower.contains("instagram.com") || lower.contains("instagr.am") -> SupportedPlatform.INSTAGRAM
+            lower.contains("youtube.com") || lower.contains("youtu.be") -> SupportedPlatform.YOUTUBE
+            lower.contains("twitter.com") || lower.contains("x.com") || lower.contains("t.co/") -> SupportedPlatform.TWITTER
+            lower.contains("facebook.com") || lower.contains("fb.watch") || lower.contains("fb.com") -> SupportedPlatform.FACEBOOK
+            lower.contains("pinterest.") || lower.contains("pin.it") -> SupportedPlatform.PINTEREST
+            lower.contains("spotify.com") || lower.contains("spotify.link") -> SupportedPlatform.SPOTIFY
+            lower.contains("music.apple.com") -> SupportedPlatform.APPLE_MUSIC
+            lower.contains("soundcloud.com") || lower.contains("on.soundcloud.com") -> SupportedPlatform.SOUNDCLOUD
+            lower.contains("xiaohongshu.com") || lower.contains("xhslink.com") -> SupportedPlatform.REDNOTE
+            lower.contains("douyin.com") || lower.contains("iesdouyin.com") -> SupportedPlatform.DOUYIN
+            lower.contains("bilibili.com") || lower.contains("bilibili.tv") || lower.contains("b23.tv") -> SupportedPlatform.BILIBILI
+            lower.contains("threads.net") || lower.contains("threads.com") -> SupportedPlatform.THREADS
+            lower.contains("bandcamp.com") -> SupportedPlatform.BANDCAMP
+            lower.contains("pixiv.net") -> SupportedPlatform.PIXIV
+            lower.contains("reddit.com") || lower.contains("redd.it") -> SupportedPlatform.REDDIT
+            lower.contains("terabox") || lower.contains("1024tera") || lower.contains("nephobox") -> SupportedPlatform.TERABOX
+            else -> null
+        }
+    }
+
+    suspend fun analyze(rawInput: String, serverOverride: String? = null): ScrapeResult {
+        val cloudShare = ShareTextParser.parseShareText(rawInput)
+        if (cloudShare != null) {
+            val codeSuffix = if (cloudShare.password.isNotBlank()) " (kode ${cloudShare.password})" else ""
+            error("Tautan ${cloudShare.platform}$codeSuffix tersimpan. Buka tautan ini di browser untuk penggerak cloud.")
+        }
+
+        val url = ShareTextParser.normalizeLooseUrl(rawInput).ifBlank { rawInput.trim() }
+        val platform = detectPlatform(url) ?: error("Tautan atau platform tidak didukung oleh Alisa")
+        val settings = settingsRepository.currentSettings()
+
+        val activeRule = manifestUpdater?.getRuleForPlatform(platform.id)
+        if (activeRule != null && !activeRule.enabled) {
+            error("Scraper ${platform.displayName} dinonaktifkan oleh manifest: ${activeRule.note}")
+        }
+
+        val chosenServer = serverOverride
+            ?: settings.preferredServer.takeIf { it == "1" || it == "2" || it == "3" }
+            ?: "1"
+
+        val result = if (chosenServer == "3") {
+            analyzeWithAixiFallback(platform, url)
+        } else {
+            analyzeStandardWithAixiFallback(platform, url, chosenServer)
+        }
+
+        val ua = http.resolveUserAgent()
+        val enrichedOptions = result.options.map { opt ->
+            val anti403 = HeaderBuilder.getAnti403Headers(
+                mediaUrl = opt.url,
+                platform = platform.id,
+                customUserAgent = ua,
+                enableSpoofing = settings.headerSpoofing,
+            )
+            opt.copy(headers = anti403 + opt.headers)
+        }
+        return result.copy(options = enrichedOptions, serverUsed = chosenServer)
+    }
+
+    private suspend fun analyzeWithAixiFallback(platform: SupportedPlatform, url: String): ScrapeResult {
+        return runCatching {
+            when (platform) {
+                SupportedPlatform.TIKTOK -> aixi.scrapeTikTok(url)
+                SupportedPlatform.INSTAGRAM -> aixi.scrapeInstagram(url)
+                SupportedPlatform.YOUTUBE -> aixi.scrapeYouTube(url)
+                SupportedPlatform.TWITTER -> aixi.scrapeTwitter(url)
+                SupportedPlatform.FACEBOOK -> aixi.scrapeFacebook(url)
+                SupportedPlatform.PINTEREST -> aixi.scrapePinterest(url)
+                SupportedPlatform.SPOTIFY -> aixi.scrapeSpotify(url)
+                SupportedPlatform.APPLE_MUSIC -> aixi.scrapeAppleMusic(url)
+                SupportedPlatform.SOUNDCLOUD -> aixi.scrapeSoundCloud(url)
+                SupportedPlatform.THREADS -> aixi.scrapeThreads(url)
+                SupportedPlatform.BANDCAMP -> aixi.scrapeBandcamp(url)
+                SupportedPlatform.REDDIT -> aixi.scrapeReddit(url)
+                SupportedPlatform.TERABOX -> aixi.scrapeTeraBox(url)
+                SupportedPlatform.REDNOTE -> social.scrapeRedNote(url)
+                SupportedPlatform.DOUYIN -> social.scrapeDouyin(url)
+                SupportedPlatform.BILIBILI -> social.scrapeBilibili(url)
+                SupportedPlatform.PIXIV -> audioImage.scrapePixiv(url)
+            }
+        }.recoverCatching {
+            // Fallback ke server standar jika Aixi sedang padat
+            analyzeStandard(platform, url, "1")
+        }.getOrThrow()
+    }
+
+    private suspend fun analyzeStandardWithAixiFallback(
+        platform: SupportedPlatform,
+        url: String,
+        server: String,
+    ): ScrapeResult {
+        return runCatching {
+            analyzeStandard(platform, url, server)
+        }.recoverCatching {
+            // Fallback ke Server Aixi bila server 1/2 gagal
+            analyzeWithAixiFallbackDirect(platform, url)
+        }.getOrThrow()
+    }
+
+    private suspend fun analyzeStandard(platform: SupportedPlatform, url: String, chosenServer: String): ScrapeResult {
+        return when (platform) {
+            SupportedPlatform.TIKTOK -> social.scrapeTikTok(url, chosenServer)
+            SupportedPlatform.INSTAGRAM -> social.scrapeInstagram(url, chosenServer)
+            SupportedPlatform.YOUTUBE -> social.scrapeYouTube(url, chosenServer)
+            SupportedPlatform.TWITTER -> social.scrapeTwitter(url, chosenServer)
+            SupportedPlatform.FACEBOOK -> social.scrapeFacebook(url)
+            SupportedPlatform.PINTEREST -> social.scrapePinterest(url)
+            SupportedPlatform.REDNOTE -> social.scrapeRedNote(url)
+            SupportedPlatform.DOUYIN -> social.scrapeDouyin(url)
+            SupportedPlatform.BILIBILI -> social.scrapeBilibili(url)
+            SupportedPlatform.THREADS -> social.scrapeThreads(url)
+            SupportedPlatform.REDDIT -> social.scrapeReddit(url)
+            SupportedPlatform.TERABOX -> social.scrapeTeraBox(url)
+            SupportedPlatform.SPOTIFY -> audioImage.scrapeSpotify(url, chosenServer)
+            SupportedPlatform.APPLE_MUSIC -> audioImage.scrapeAppleMusic(url)
+            SupportedPlatform.BANDCAMP -> audioImage.scrapeBandcamp(url)
+            SupportedPlatform.PIXIV -> audioImage.scrapePixiv(url)
+            SupportedPlatform.SOUNDCLOUD -> aixi.scrapeSoundCloud(url)
+        }
+    }
+
+    private suspend fun analyzeWithAixiFallbackDirect(platform: SupportedPlatform, url: String): ScrapeResult {
+        return when (platform) {
+            SupportedPlatform.TIKTOK -> aixi.scrapeTikTok(url)
+            SupportedPlatform.INSTAGRAM -> aixi.scrapeInstagram(url)
+            SupportedPlatform.YOUTUBE -> aixi.scrapeYouTube(url)
+            SupportedPlatform.TWITTER -> aixi.scrapeTwitter(url)
+            SupportedPlatform.FACEBOOK -> aixi.scrapeFacebook(url)
+            SupportedPlatform.PINTEREST -> aixi.scrapePinterest(url)
+            SupportedPlatform.SPOTIFY -> aixi.scrapeSpotify(url)
+            SupportedPlatform.APPLE_MUSIC -> aixi.scrapeAppleMusic(url)
+            SupportedPlatform.SOUNDCLOUD -> aixi.scrapeSoundCloud(url)
+            SupportedPlatform.THREADS -> aixi.scrapeThreads(url)
+            SupportedPlatform.BANDCAMP -> aixi.scrapeBandcamp(url)
+            SupportedPlatform.REDDIT -> aixi.scrapeReddit(url)
+            SupportedPlatform.TERABOX -> aixi.scrapeTeraBox(url)
+            else -> error("Gagal memproses ${platform.displayName}")
+        }
+    }
+}

@@ -1,11 +1,13 @@
-<div align="center">
+# Mori (Android — Kotlin & Jetpack Compose)
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+**Save anything, from anywhere.**  
+Native Material 3 Android rewrite of **Mori**, built in Kotlin with Jetpack Compose, Room, DataStore, OkHttp, Jsoup, Coil, and Media3.
 
-  <h1>Built with AI Studio</h2>
-
-  <p>The fastest path from prompt to production with Gemini.</p>
-
-  <a href="https://aistudio.google.com/apps">Start building</a>
-
-</div>
+## Features
+- **Multi-Platform Link Analyzer**: Supports TikTok, Instagram, YouTube, X/Twitter, Facebook, Pinterest, Spotify, Apple Music, RedNote, Douyin, Bilibili, Threads, Bandcamp, Pixiv, Reddit, and TeraBox share text parsing, with single-link, carousel PDF export, and Batch Queue modes.
+- **Quick Save Share Sheet (`ShareActivity`)**: Share any link from external apps directly to Mori for instant stream analysis and background download.
+- **Background Download Queue & Foreground Service**: Concurrent queue with retry logic, anti-403 header guard, MediaStore / custom SAF folder output, floating progress bubble, and completion chimes/haptics.
+- **Offline Gallery & Fullscreen Player**: Scoped storage scanner (`MediaStore`, custom SAF folder, and app downloads), category filters, sort controls, favorites sync, zoomable image viewer, PDF page renderer, and ExoPlayer video/audio playback.
+- **10-Tool Utility Suite**: Video Compressor, Video-to-Audio (M4A), FPS Converter (Media3 Transformer), Image Converter (JPEG/PNG/WebP), PDF Compressor, Web Media Sniffer + Live Browser Capture, Safelinku Resolver, TikTok User Finder, Anime Scene Search (`trace.moe`), and Username Availability Checker.
+- **History & Privacy Lock**: Local Room history database with incognito mode, auto-retention cleanup, and 4-digit PIN / Biometric tab locking.
+- **Adaptive Editorial UI**: Warm paper-cream and obsidian dark palettes, 8 interactive live canvas backgrounds, customizable fonts, corner radius, glassmorphism, and responsive `NavigationBar` / `NavigationRail`.
